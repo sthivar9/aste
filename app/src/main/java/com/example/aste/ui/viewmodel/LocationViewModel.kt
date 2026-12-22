@@ -15,8 +15,11 @@ import com.example.aste.data.repository.LocationRepository
 import com.example.aste.service.LocationTrackingService
 import com.example.aste.utils.NetworkObserver
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class LocationViewModel(application: Application) : AndroidViewModel(application) {
@@ -24,8 +27,22 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     /** Live tracking state (location, speed, altitude, GPS/network flags, recording). */
     val uiState: StateFlow<TrackingUiState> = LocationRepository.uiState
 
-    /** All saved trips — always in sync with Room via the Repository's live StateFlow. */
-    val sessions: StateFlow<List<RideSessionEntity>> = LocationRepository.sessions
+    /** Completed saved trips — excludes the empty in-progress stub row while recording. */
+    val sessions: StateFlow<List<RideSessionEntity>> = combine(
+        LocationRepository.sessions,
+        LocationRepository.uiState
+    ) { allSessions, state ->
+        val activeId = state.activeSessionId
+        if (activeId != null) {
+            allSessions.filterNot { it.id == activeId }
+        } else {
+            allSessions
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = LocationRepository.sessions.value
+    )
 
     private val profilePrefs = application.getSharedPreferences(PROFILE_PREFS_NAME, Context.MODE_PRIVATE)
     private val _profileName = MutableStateFlow(profilePrefs.getString(KEY_PROFILE_NAME, DEFAULT_PROFILE_NAME) ?: DEFAULT_PROFILE_NAME)

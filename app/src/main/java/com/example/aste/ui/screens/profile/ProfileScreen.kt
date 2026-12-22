@@ -61,7 +61,8 @@ fun ProfileScreen(
     val weeklyGoalKm by viewModel.weeklyGoalKm.collectAsState()
 
     var timeFilterName by rememberSaveable { mutableStateOf(ProfileTimeFilter.ALL.name) }
-    var scopeName by rememberSaveable { mutableStateOf(ProfileActivityScope.ACTIVE.name) }
+    // Default to ALL so Walk, Bike, AND Car trips are immediately reflected in stats & PRs.
+    var scopeName by rememberSaveable { mutableStateOf(ProfileActivityScope.ALL.name) }
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showEditGoalDialog by remember { mutableStateOf(false) }
 
@@ -195,8 +196,13 @@ fun ProfileScreen(
                             modifier = Modifier.size(15.dp)
                         )
                     }
+                    val tripLabel = if (timeFilter == ProfileTimeFilter.ALL && activityScope == ProfileActivityScope.ALL) {
+                        "${sessions.size} trip${if (sessions.size != 1) "s" else ""} recorded"
+                    } else {
+                        "${filteredSessions.size} in view • ${sessions.size} total"
+                    }
                     Text(
-                        text = "${sessions.size} trip${if (sessions.size != 1) "s" else ""} recorded",
+                        text = tripLabel,
                         fontSize = 12.sp,
                         color = Color.White.copy(alpha = 0.52f)
                     )
@@ -288,6 +294,22 @@ fun ProfileScreen(
                 }
 
                 // 4. Clean 3-Column Typographic Stats Grid (matching TripAnalyticsScreen)
+                if (filteredSessions.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF191C29))
+                            .padding(vertical = 18.dp, horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No trips match ${timeFilter.label} • ${activityScope.label}",
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.6f)
+                        )
+                    }
+                } else {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         ProfileStatCell(
@@ -329,6 +351,7 @@ fun ProfileScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                }
                 }
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
@@ -457,7 +480,7 @@ private fun WeeklyGoalStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Weekly Active Goal",
+                text = "Weekly Active Goal (Walk + Bike)",
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.58f)
             )

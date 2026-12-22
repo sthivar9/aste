@@ -128,4 +128,85 @@ class TripAnalyticsTest {
         assertTrue(xml.contains("</trkseg>"))
         assertTrue(xml.contains("</gpx>"))
     }
+
+    @Test
+    fun computeMovingTimeStats_separatesMovingAndStoppedTime() {
+        val points = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = 0L, latitude = 37.000, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 12.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 60_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 12.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 90_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 0.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 120_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 0.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 180_000L, latitude = 37.004, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 12.0)
+        )
+        val (enriched, _) = TripAnalytics.enrichTrackPoints(points)
+        val moving = TripAnalytics.computeMovingTimeStats(enriched, mode = "Bike")
+        assertEquals(180L, moving.totalSeconds)
+        assertEquals(150L, moving.movingSeconds)
+        assertEquals(30L, moving.stoppedSeconds)
+        assertTrue(moving.movingAvgSpeedKmH > 0.0)
+    }
+
+    @Test
+    fun findTripPeaks_andComputeHighlights() {
+        val points = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = 0L, latitude = 37.000, longitude = -122.0, altitudeMeters = 10.0, speedKmH = 5.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 30_000L, latitude = 37.001, longitude = -122.0, altitudeMeters = 85.0, speedKmH = 8.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 60_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 40.0, speedKmH = 22.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 90_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 40.0, speedKmH = 0.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 120_000L, latitude = 37.002, longitude = -122.0, altitudeMeters = 40.0, speedKmH = 0.0)
+        )
+        val (enriched, _) = TripAnalytics.enrichTrackPoints(points)
+        val peaks = TripAnalytics.findTripPeaks(enriched, hasElevation = true)
+        assertEquals(2, peaks.topSpeedIndex)
+        assertEquals(1, peaks.highestElevationIndex)
+
+        val moving = TripAnalytics.computeMovingTimeStats(enriched, mode = "Bike")
+        val highlights = TripAnalytics.computeHighlights(enriched, moving, peaks, hasElevation = true)
+        assertTrue(highlights.any { it.title == "Top Speed" && it.targetIndex == 2 })
+        assertTrue(highlights.any { it.title == "Highest Point" && it.targetIndex == 1 })
+        assertTrue(highlights.any { it.title == "Stopped" })
+    }
+
+    @Test
+    fun sampleAtProgress_interpolatesSmoothly() {
+        val points = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = 0L, latitude = 37.0, longitude = -122.0, altitudeMeters = 10.0, speedKmH = 10.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 100_000L, latitude = 37.1, longitude = -122.1, altitudeMeters = 50.0, speedKmH = 20.0)
+        )
+        val (enriched, _) = TripAnalytics.enrichTrackPoints(points)
+        val start = TripAnalytics.sampleAtProgress(enriched, 0f)!!
+        val mid = TripAnalytics.sampleAtProgress(enriched, 0.5f)!!
+        val end = TripAnalytics.sampleAtProgress(enriched, 1f)!!
+
+        assertEquals(37.0, start.latitude, 0.0001)
+        assertEquals(37.05, mid.latitude, 0.0001)
+        assertEquals(15.0, mid.speedKmH, 0.001)
+        assertEquals(30.0, mid.altitudeMeters, 0.001)
+        assertEquals(50L, mid.elapsedSeconds)
+        assertEquals(37.1, end.latitude, 0.0001)
+    }
+
+    @Test
+    fun computeBearingDegrees_cardinalDirections() {
+        assertEquals(0.0, TripAnalytics.computeBearingDegrees(37.0, -122.0, 38.0, -122.0), 0.5)
+        assertEquals(90.0, TripAnalytics.computeBearingDegrees(0.0, 0.0, 0.0, 1.0), 0.5)
+        assertEquals(180.0, TripAnalytics.computeBearingDegrees(38.0, -122.0, 37.0, -122.0), 0.5)
+        assertEquals(270.0, TripAnalytics.computeBearingDegrees(0.0, 1.0, 0.0, 0.0), 0.5)
+    }
+
+    @Test
+    fun computeRouteDirectionBearing_handlesOverallAndReplay() {
+        val northRoute = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = 0L, latitude = 37.000, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 10.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 60_000L, latitude = 37.010, longitude = -122.0, altitudeMeters = 0.0, speedKmH = 10.0),
+            TrackPointEntity(sessionId = 1, timestampMillis = 120_000L, latitude = 37.010, longitude = -121.990, altitudeMeters = 0.0, speedKmH = 10.0)
+        )
+        val (enriched, _) = TripAnalytics.enrichTrackPoints(northRoute)
+        val overall = TripAnalytics.computeRouteDirectionBearing(enriched)
+        assertTrue("Expected NE bearing (20..70), got $overall", overall in 20.0..70.0)
+
+        val replayMid = TripAnalytics.sampleAtProgress(enriched, 0.55f)!!
+        val replayBearing = TripAnalytics.computeRouteDirectionBearing(enriched, replayMid)
+        assertEquals(90.0, replayBearing, 5.0)
+    }
 }

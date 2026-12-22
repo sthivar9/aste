@@ -50,10 +50,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.model.GpsSignalQuality
 import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.BitChordMenuFrostDark
+import com.example.aste.ui.components.MapDirectionButton
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatDuration
 import com.mapbox.android.gestures.MoveGestureDetector
+import com.mapbox.android.gestures.RotateGestureDetector
 import com.mapbox.geojson.Feature
 import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
@@ -74,10 +76,13 @@ import com.mapbox.maps.extension.style.sources.generated.GeoJsonSource
 import com.mapbox.maps.extension.style.sources.generated.geoJsonSource
 import com.mapbox.maps.extension.style.sources.getSourceAs
 import com.mapbox.maps.plugin.animation.MapAnimationOptions
+import com.mapbox.maps.plugin.compass.compass
 import com.mapbox.maps.plugin.gestures.OnMoveListener
+import com.mapbox.maps.plugin.gestures.OnRotateListener
 import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.scalebar.scalebar
+import kotlin.math.abs
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeInputScale
@@ -158,6 +163,8 @@ fun HomeScreen(
     }
 
     var isFollowingUser by remember { mutableStateOf(true) }
+    var isCourseUp by remember { mutableStateOf(false) }
+    var lastValidBearing by remember { mutableDoubleStateOf(0.0) }
     var hasAskedNotificationPermission by remember { mutableStateOf(false) }
     var showBackgroundLocationRationale by remember { mutableStateOf(false) }
     var pendingRecordingMode by remember { mutableStateOf<String?>(null) }
@@ -199,22 +206,82 @@ fun HomeScreen(
         }
     }
 
-    fun animateCameraToLocation(latitude: Double, longitude: Double) {
-        mapViewportState.flyTo(
-            cameraOptions = CameraOptions.Builder()
-                .center(Point.fromLngLat(longitude, latitude))
-                .zoom(15.5)
-                .build(),
+    val currentMapBearing = mapViewportState.cameraState?.bearing ?: 0.0
+
+    fun shortestBearingFromCurrent(target: Double): Double {
+        return currentMapBearing + TripAnalytics.shortestAngleDeltaDegrees(currentMapBearing, target)
+    }
+
+    fun animateCameraToLocation(latitude: Double, longitude: Double, bearing: Double? = null) {
+        val builder = CameraOptions.Builder()
+            .center(Point.fromLngLat(longitude, latitude))
+            .zoom(15.5)
+        if (bearing != null) builder.bearing(shortestBearingFromCurrent(bearing))
+        mapViewportState.easeTo(
+            cameraOptions = builder.build(),
             animationOptions = MapAnimationOptions.mapAnimationOptions {
-                duration(1000)
+                duration(650)
             }
         )
     }
 
-    LaunchedEffect(uiState.currentLocation, isFollowingUser) {
-        if (isFollowingUser) {
-            uiState.currentLocation?.let { location ->
-                animateCameraToLocation(location.latitude, location.longitude)
+    fun onDirectionButtonClick() {
+        val loc = uiState.currentLocation
+        if (!isCourseUp && abs(currentMapBearing) > 1.0) {
+            // Smoothly snap back to North-Up while keeping the tracking puck centered.
+            val builder = CameraOptions.Builder().bearing(shortestBearingFromCurrent(0.0))
+            if (loc != null && isFollowingUser) {
+                builder.center(Point.fromLngLat(loc.longitude, loc.latitude))
+            }
+            mapViewportState.easeTo(
+                cameraOptions = builder.build(),
+                animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
+            )
+        } else {
+            val enable = !isCourseUp
+            isCourseUp = enable
+            if (enable) {
+                isFollowingUser = true
+                val targetBearing = when {
+                    loc != null && loc.hasBearing() && loc.speed > 0.5f -> loc.bearing.toDouble()
+                    else -> lastValidBearing
+                }
+                lastValidBearing = targetBearing
+                if (loc != null) {
+                    animateCameraToLocation(loc.latitude, loc.longitude, bearing = targetBearing)
+                } else {
+                    mapViewportState.easeTo(
+                        cameraOptions = CameraOptions.Builder()
+                            .bearing(shortestBearingFromCurrent(targetBearing))
+                            .build(),
+                        animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
+                    )
+                }
+            } else {
+                val builder = CameraOptions.Builder().bearing(shortestBearingFromCurrent(0.0))
+                if (loc != null) {
+                    builder.center(Point.fromLngLat(loc.longitude, loc.latitude))
+                }
+                mapViewportState.easeTo(
+                    cameraOptions = builder.build(),
+                    animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.currentLocation, isFollowingUser, isCourseUp) {
+        uiState.currentLocation?.let { location ->
+            if (location.hasBearing() && location.speed > 0.5f) {
+                lastValidBearing = TripAnalytics.smoothBearingDegrees(
+                    current = lastValidBearing,
+                    target = location.bearing.toDouble(),
+                    alpha = 0.35
+                )
+            }
+            if (isFollowingUser) {
+                val targetBearing = if (isCourseUp) lastValidBearing else null
+                animateCameraToLocation(location.latitude, location.longitude, bearing = targetBearing)
             }
         }
     }
@@ -289,12 +356,14 @@ fun HomeScreen(
             composeMapInitOptions = mapInitOptions,
             mapViewportState = mapViewportState,
             style = { MapStyle(currentMapStyle) },
-            scaleBar = {}
+            scaleBar = {},
+            compass = {}
         ) {
             MapEffect(Unit) { mapView ->
                 try {
                     mapView.scalebar.enabled = false
                     mapView.scalebar.updateSettings { enabled = false }
+                    mapView.compass.enabled = false
                     mapView.gestures.addOnMoveListener(object : OnMoveListener {
                         override fun onMoveBegin(detector: MoveGestureDetector) {
                             isFollowingUser = false
@@ -302,6 +371,14 @@ fun HomeScreen(
 
                         override fun onMove(detector: MoveGestureDetector): Boolean = false
                         override fun onMoveEnd(detector: MoveGestureDetector) {}
+                    })
+                    mapView.gestures.addOnRotateListener(object : OnRotateListener {
+                        override fun onRotateBegin(detector: RotateGestureDetector) {
+                            isCourseUp = false
+                        }
+
+                        override fun onRotate(detector: RotateGestureDetector) {}
+                        override fun onRotateEnd(detector: RotateGestureDetector) {}
                     })
                 } catch (_: Throwable) {
                 }
@@ -449,38 +526,51 @@ fun HomeScreen(
                 .padding(bottom = 114.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Right-aligned Follow / Recenter FAB (always aligned consistently above bottom controls)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .size(48.dp)
-                    .shadow(elevation = 10.dp, shape = CircleShape, spotColor = Color.Black)
-                    .clip(CircleShape)
-                    .background(
-                        if (isFollowingUser) Color(0xFF14241C).copy(alpha = 0.92f)
-                        else BitChordMenuFrostDark.copy(alpha = 0.88f)
-                    )
-                    .border(
-                        width = if (isFollowingUser) 1.5.dp else 1.dp,
-                        color = if (isFollowingUser) AccentGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
-                        shape = CircleShape
-                    )
-                    .clickable { onMyPositionClick() },
-                contentAlignment = Alignment.Center
+            // Right-aligned map controls: Travel Direction stacked cleanly above Follow / Recenter
+            Column(
+                modifier = Modifier.align(Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (uiState.currentLocation == null) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.MyLocation,
-                        contentDescription = "Recenter on my location",
-                        tint = if (isFollowingUser) AccentGreen else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(22.dp)
-                    )
+                MapDirectionButton(
+                    bearingDegrees = currentMapBearing,
+                    isAlignedToTravelDirection = isCourseUp,
+                    onClick = { onDirectionButtonClick() },
+                    size = 48.dp,
+                    shape = CircleShape
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .shadow(elevation = 10.dp, shape = CircleShape, spotColor = Color.Black)
+                        .clip(CircleShape)
+                        .background(
+                            if (isFollowingUser) Color(0xFF14241C).copy(alpha = 0.92f)
+                            else BitChordMenuFrostDark.copy(alpha = 0.88f)
+                        )
+                        .border(
+                            width = if (isFollowingUser) 1.5.dp else 1.dp,
+                            color = if (isFollowingUser) AccentGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                            shape = CircleShape
+                        )
+                        .clickable { onMyPositionClick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (uiState.currentLocation == null) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.MyLocation,
+                            contentDescription = "Recenter on my location",
+                            tint = if (isFollowingUser) AccentGreen else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
 

@@ -305,6 +305,7 @@ object LocationRepository {
                     it.copy(
                         isRecordingSession = true,
                         isPaused = false,
+                        activeSessionId = sessionId,
                         recordingTransportMode = mode,
                         recordingDistanceMeters = 0.0,
                         recordingDurationSeconds = 0L,
@@ -586,6 +587,7 @@ object LocationRepository {
                     dao.updateSession(finalSession)
                     getPrefs(context)?.edit()?.remove(KEY_PENDING_SESSION)?.apply()
                     _sessions.value = dao.getAllSessionsList()
+                    _uiState.update { it.copy(activeSessionId = null) }
 
                     Log.i(
                         TAG,
@@ -603,6 +605,7 @@ object LocationRepository {
                 it.copy(
                     isRecordingSession = false,
                     isPaused = false,
+                    activeSessionId = null,
                     recordingDistanceMeters = 0.0,
                     recordingDurationSeconds = 0L,
                     liveRoutePoints = emptyList()

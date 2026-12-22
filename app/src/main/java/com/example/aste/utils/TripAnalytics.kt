@@ -2,7 +2,10 @@ package com.example.aste.utils
 
 import com.example.aste.data.db.entity.TrackPointEntity
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class EnrichedTrackPoint(
     val index: Int,
@@ -31,6 +34,34 @@ data class KmSplit(
     val durationSeconds: Long,
     val avgSpeedKmH: Double,
     val elevationDeltaMeters: Double
+)
+
+data class MovingTimeStats(
+    val totalSeconds: Long,
+    val movingSeconds: Long,
+    val stoppedSeconds: Long,
+    val movingAvgSpeedKmH: Double
+)
+
+data class TripPeaks(
+    val topSpeedIndex: Int?,
+    val highestElevationIndex: Int?
+)
+
+data class TripHighlight(
+    val title: String,
+    val value: String,
+    val targetIndex: Int?
+)
+
+data class ReplaySample(
+    val latitude: Double,
+    val longitude: Double,
+    val speedKmH: Double,
+    val altitudeMeters: Double,
+    val distanceMeters: Double,
+    val elapsedSeconds: Long,
+    val nearestIndex: Int
 )
 
 object TripAnalytics {
@@ -284,5 +315,316 @@ object TripAnalytics {
      */
     fun hasValidElevationData(points: List<TrackPointEntity>): Boolean {
         return points.any { it.altitudeMeters != 0.0 }
+    }
+
+    /**
+     * Computes moving vs stopped duration using mode-aware speed thresholds.
+     */
+    fun computeMovingTimeStats(
+        points: List<EnrichedTrackPoint>,
+        mode: String,
+        fallbackTotalSeconds: Long = 0L
+    ): MovingTimeStats {
+        if (points.size < 2) {
+            return MovingTimeStats(
+                totalSeconds = fallbackTotalSeconds.coerceAtLeast(0L),
+                movingSeconds = fallbackTotalSeconds.coerceAtLeast(0L),
+                stoppedSeconds = 0L,
+                movingAvgSpeedKmH = 0.0
+            )
+        }
+
+        val thresholdKmH = when (mode) {
+            "Bike" -> 2.0
+            "Car" -> 3.0
+            else -> 0.8
+        }
+
+        var movingSec = 0L
+        var stoppedSec = 0L
+        var movingDist = 0.0
+
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            val deltaSec = (curr.elapsedSeconds - prev.elapsedSeconds).coerceAtLeast(0L)
+            val deltaDist = (curr.cumulativeDistanceMeters - prev.cumulativeDistanceMeters).coerceAtLeast(0.0)
+            val avgSegSpeed = (prev.effectiveSpeedKmH + curr.effectiveSpeedKmH) / 2.0
+
+            if (avgSegSpeed >= thresholdKmH) {
+                movingSec += deltaSec
+                movingDist += deltaDist
+            } else {
+                stoppedSec += deltaSec
+            }
+        }
+
+        val totalSec = (movingSec + stoppedSec).coerceAtLeast(points.last().elapsedSeconds)
+        val movingAvg = TripStatsCalculator.computeAverageSpeedKmH(movingDist, movingSec)
+        return MovingTimeStats(
+            totalSeconds = totalSec,
+            movingSeconds = movingSec,
+            stoppedSeconds = stoppedSec,
+            movingAvgSpeedKmH = movingAvg
+        )
+    }
+
+    /**
+     * Finds indices for the peak speed and highest recorded elevation points.
+     */
+    fun findTripPeaks(
+        points: List<EnrichedTrackPoint>,
+        hasElevation: Boolean
+    ): TripPeaks {
+        if (points.isEmpty()) return TripPeaks(null, null)
+
+        val topSpeedIndex = points
+            .filter { it.effectiveSpeedKmH > 0.0 }
+            .maxByOrNull { it.effectiveSpeedKmH }
+            ?.index
+
+        val highestElevationIndex = if (hasElevation) {
+            points
+                .filter { it.point.altitudeMeters != 0.0 }
+                .maxByOrNull { it.point.altitudeMeters }
+                ?.index
+        } else {
+            null
+        }
+
+        return TripPeaks(
+            topSpeedIndex = topSpeedIndex,
+            highestElevationIndex = highestElevationIndex
+        )
+    }
+
+    /**
+     * Builds auto-detected highlight chips summarizing standout trip moments.
+     */
+    fun computeHighlights(
+        points: List<EnrichedTrackPoint>,
+        movingStats: MovingTimeStats,
+        peaks: TripPeaks,
+        hasElevation: Boolean
+    ): List<TripHighlight> {
+        if (points.isEmpty()) return emptyList()
+        val highlights = mutableListOf<TripHighlight>()
+
+        peaks.topSpeedIndex?.let { idx ->
+            val spd = points.getOrNull(idx)?.effectiveSpeedKmH ?: 0.0
+            if (spd > 0.0) {
+                highlights.add(
+                    TripHighlight(
+                        title = "Top Speed",
+                        value = "${formatSpeedValue(spd)} km/h",
+                        targetIndex = idx
+                    )
+                )
+            }
+        }
+
+        peaks.highestElevationIndex?.let { idx ->
+            val alt = points.getOrNull(idx)?.point?.altitudeMeters ?: 0.0
+            if (hasElevation && alt != 0.0) {
+                highlights.add(
+                    TripHighlight(
+                        title = "Highest Point",
+                        value = String.format(Locale.US, "%.0f m", alt),
+                        targetIndex = idx
+                    )
+                )
+            }
+        }
+
+        // Fastest rolling window (up to 5 points or 20% of route)
+        if (points.size >= 4) {
+            val windowSize = (points.size / 5).coerceIn(3, 8)
+            var bestAvg = 0.0
+            var bestStart = 0
+            for (start in 0..(points.size - windowSize)) {
+                val pStart = points[start]
+                val pEnd = points[start + windowSize - 1]
+                val d = pEnd.cumulativeDistanceMeters - pStart.cumulativeDistanceMeters
+                val t = pEnd.elapsedSeconds - pStart.elapsedSeconds
+                val avg = TripStatsCalculator.computeAverageSpeedKmH(d, t)
+                if (avg > bestAvg) {
+                    bestAvg = avg
+                    bestStart = start + windowSize / 2
+                }
+            }
+            if (bestAvg >= 1.0) {
+                highlights.add(
+                    TripHighlight(
+                        title = "Fastest Stretch",
+                        value = "${formatSpeedValue(bestAvg)} km/h",
+                        targetIndex = bestStart
+                    )
+                )
+            }
+        }
+
+        if (movingStats.stoppedSeconds >= 15L) {
+            highlights.add(
+                TripHighlight(
+                    title = "Stopped",
+                    value = formatDuration(movingStats.stoppedSeconds),
+                    targetIndex = null
+                )
+            )
+        }
+
+        return highlights
+    }
+
+    /**
+     * Smoothly interpolates a ReplaySample along [points] at normalized [progress] in [0f, 1f].
+     */
+    fun sampleAtProgress(
+        points: List<EnrichedTrackPoint>,
+        progress: Float
+    ): ReplaySample? {
+        if (points.isEmpty()) return null
+        val p = progress.coerceIn(0f, 1f).toDouble()
+        if (points.size == 1 || p <= 0.0) {
+            val first = points.first()
+            return ReplaySample(
+                latitude = first.point.latitude,
+                longitude = first.point.longitude,
+                speedKmH = first.effectiveSpeedKmH,
+                altitudeMeters = first.point.altitudeMeters,
+                distanceMeters = first.cumulativeDistanceMeters,
+                elapsedSeconds = first.elapsedSeconds,
+                nearestIndex = first.index
+            )
+        }
+        if (p >= 1.0) {
+            val last = points.last()
+            return ReplaySample(
+                latitude = last.point.latitude,
+                longitude = last.point.longitude,
+                speedKmH = last.effectiveSpeedKmH,
+                altitudeMeters = last.point.altitudeMeters,
+                distanceMeters = last.cumulativeDistanceMeters,
+                elapsedSeconds = last.elapsedSeconds,
+                nearestIndex = last.index
+            )
+        }
+
+        val totalSec = points.last().elapsedSeconds.toDouble()
+        if (totalSec > 0.0) {
+            val targetSec = p * totalSec
+            for (i in 1 until points.size) {
+                val a = points[i - 1]
+                val b = points[i]
+                if (targetSec <= b.elapsedSeconds.toDouble()) {
+                    val segDur = (b.elapsedSeconds - a.elapsedSeconds).toDouble()
+                    val t = if (segDur > 0.0) ((targetSec - a.elapsedSeconds) / segDur).coerceIn(0.0, 1.0) else 0.0
+                    return interpolateSample(a, b, t)
+                }
+            }
+        }
+
+        val floatIdx = p * (points.size - 1)
+        val lo = floatIdx.toInt().coerceIn(0, points.lastIndex)
+        val hi = (lo + 1).coerceAtMost(points.lastIndex)
+        return interpolateSample(points[lo], points[hi], floatIdx - lo)
+    }
+
+    private fun interpolateSample(
+        a: EnrichedTrackPoint,
+        b: EnrichedTrackPoint,
+        t: Double
+    ): ReplaySample {
+        return ReplaySample(
+            latitude = a.point.latitude + (b.point.latitude - a.point.latitude) * t,
+            longitude = a.point.longitude + (b.point.longitude - a.point.longitude) * t,
+            speedKmH = a.effectiveSpeedKmH + (b.effectiveSpeedKmH - a.effectiveSpeedKmH) * t,
+            altitudeMeters = a.point.altitudeMeters + (b.point.altitudeMeters - a.point.altitudeMeters) * t,
+            distanceMeters = a.cumulativeDistanceMeters + (b.cumulativeDistanceMeters - a.cumulativeDistanceMeters) * t,
+            elapsedSeconds = (a.elapsedSeconds + (b.elapsedSeconds - a.elapsedSeconds) * t).toLong(),
+            nearestIndex = if (t < 0.5) a.index else b.index
+        )
+    }
+
+    /**
+     * Computes forward azimuth bearing in degrees [0, 360) from point 1 to point 2.
+     */
+    fun computeBearingDegrees(
+        lat1: Double,
+        lon1: Double,
+        lat2: Double,
+        lon2: Double
+    ): Double {
+        val phi1 = Math.toRadians(lat1)
+        val phi2 = Math.toRadians(lat2)
+        val dLambda = Math.toRadians(lon2 - lon1)
+        val y = sin(dLambda) * cos(phi2)
+        val x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLambda)
+        val deg = Math.toDegrees(atan2(y, x))
+        return ((deg % 360.0) + 360.0) % 360.0
+    }
+
+    /**
+     * Computes the travel direction bearing for a route (or current replay position).
+     */
+    fun computeRouteDirectionBearing(
+        points: List<EnrichedTrackPoint>,
+        replaySample: ReplaySample? = null
+    ): Double {
+        if (points.size < 2) return 0.0
+
+        if (replaySample != null) {
+            val startIdx = replaySample.nearestIndex.coerceIn(0, points.lastIndex)
+            val fromLat = replaySample.latitude
+            val fromLon = replaySample.longitude
+            for (i in (startIdx + 1)..points.lastIndex) {
+                val next = points[i].point
+                val d = TripStatsCalculator.haversineDistanceMeters(fromLat, fromLon, next.latitude, next.longitude)
+                if (d >= 5.0) {
+                    return computeBearingDegrees(fromLat, fromLon, next.latitude, next.longitude)
+                }
+            }
+            if (startIdx > 0) {
+                val prev = points[startIdx - 1].point
+                return computeBearingDegrees(prev.latitude, prev.longitude, fromLat, fromLon)
+            }
+        }
+
+        val first = points.first().point
+        val last = points.last().point
+        val endDist = TripStatsCalculator.haversineDistanceMeters(
+            first.latitude, first.longitude, last.latitude, last.longitude
+        )
+        if (endDist >= 20.0) {
+            return computeBearingDegrees(first.latitude, first.longitude, last.latitude, last.longitude)
+        }
+
+        // Closed loop fallback: use first segment moving >= 20m from start.
+        for (i in 1..points.lastIndex) {
+            val pt = points[i].point
+            val d = TripStatsCalculator.haversineDistanceMeters(
+                first.latitude, first.longitude, pt.latitude, pt.longitude
+            )
+            if (d >= 20.0) {
+                return computeBearingDegrees(first.latitude, first.longitude, pt.latitude, pt.longitude)
+            }
+        }
+        return 0.0
+    }
+
+    /**
+     * Shortest signed angular delta in degrees (-180, 180] from [current] to [target].
+     */
+    fun shortestAngleDeltaDegrees(current: Double, target: Double): Double {
+        return ((target - current + 540.0) % 360.0) - 180.0
+    }
+
+    /**
+     * Exponentially smooths [current] heading toward [target] using shortest-arc wraparound.
+     */
+    fun smoothBearingDegrees(current: Double, target: Double, alpha: Double = 0.14): Double {
+        val a = alpha.coerceIn(0.01, 1.0)
+        val next = current + shortestAngleDeltaDegrees(current, target) * a
+        return ((next % 360.0) + 360.0) % 360.0
     }
 }

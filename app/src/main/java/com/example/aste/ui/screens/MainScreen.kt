@@ -120,7 +120,8 @@ fun MainScreen(
                         if (selectedItem == BottomNavItem.HISTORY) {
                             HistoryScreen(
                                 viewModel = viewModel,
-                                onTripSelected = { session -> selectedAnalyticsSessionId = session.id }
+                                onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
+                                onStartTripClick = { selectedItemName = BottomNavItem.HOME.name }
                             )
                         }
 

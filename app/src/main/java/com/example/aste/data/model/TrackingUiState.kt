@@ -28,6 +28,7 @@ data class TrackingUiState(
     val isTracking: Boolean = false,
     val isRecordingSession: Boolean = false,
     val isPaused: Boolean = false,
+    val activeSessionId: Long? = null,
     val recordingTransportMode: String = "Walk",
     val recordingDurationSeconds: Long = 0L,
     val recordingDistanceMeters: Double = 0.0,

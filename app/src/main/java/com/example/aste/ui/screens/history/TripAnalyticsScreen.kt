@@ -4,28 +4,36 @@ import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,15 +50,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
-import com.example.aste.ui.components.AnalyticsGraph
-import com.example.aste.ui.components.GraphType
+import com.example.aste.ui.components.CombinedSpeedAltitudeGraph
+import com.example.aste.ui.components.MapDirectionButton
 import com.example.aste.ui.components.SpeedGradientRouteMap
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.GpxExporter
-import com.example.aste.utils.KmSplit
 import com.example.aste.utils.SpeedDistribution
 import com.example.aste.utils.SpeedRange
 import com.example.aste.utils.TripAnalytics
+import com.example.aste.utils.TripHighlight
 import com.example.aste.utils.formatDuration
 import com.mapbox.maps.Style
 import kotlinx.coroutines.launch
@@ -62,6 +70,9 @@ private val analyticsMapStyles = listOf(
     Style.SATELLITE_STREETS to "Satellite",
     Style.LIGHT to "Light"
 )
+
+private val replaySpeedMultipliers = listOf(1, 2, 5, 10)
+private const val BASE_REPLAY_DURATION_SEC = 18f
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,7 +103,26 @@ fun TripAnalyticsScreen(
     var fitTrigger by remember { mutableIntStateOf(0) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
-    var isSplitsExpanded by remember { mutableStateOf(true) }
+
+    // Trip Replay state
+    var isReplaying by remember(session.id) { mutableStateOf(false) }
+    var replayProgress by remember(session.id) { mutableFloatStateOf(0f) }
+    var isReplayActive by remember(session.id) { mutableStateOf(false) }
+    var replaySpeedIndex by remember { mutableIntStateOf(0) }
+    var followReplayCamera by remember { mutableStateOf(false) }
+    var isAlignedToTravelDirection by remember { mutableStateOf(false) }
+    var mapBearingDegrees by remember { mutableDoubleStateOf(0.0) }
+    val replaySpeed = replaySpeedMultipliers[replaySpeedIndex]
+
+    // Subtle opening count-up animation fraction (0f -> 1f in 550ms)
+    val animFraction = remember(session.id) { Animatable(0f) }
+    LaunchedEffect(session.id) {
+        animFraction.snapTo(0f)
+        animFraction.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing)
+        )
+    }
 
     LaunchedEffect(session.id) {
         isLoading = true
@@ -110,20 +140,84 @@ fun TripAnalyticsScreen(
     val speedDistribution = remember(enrichedPoints, speedRange) {
         TripAnalytics.computeSpeedDistribution(enrichedPoints, speedRange)
     }
-    val kmSplits = remember(enrichedPoints) {
-        TripAnalytics.computeKmSplits(enrichedPoints)
-    }
     val hasElevation = remember(trackPoints) {
         TripAnalytics.hasValidElevationData(trackPoints)
     }
-    val speedChartValues = remember(enrichedPoints) {
-        enrichedPoints.map { it.effectiveSpeedKmH.toFloat() }
+    val movingStats = remember(enrichedPoints, session.transportMode, session.durationSeconds) {
+        TripAnalytics.computeMovingTimeStats(
+            points = enrichedPoints,
+            mode = session.transportMode,
+            fallbackTotalSeconds = session.durationSeconds
+        )
     }
-    val elevationChartValues = remember(enrichedPoints) {
-        enrichedPoints.map { it.point.altitudeMeters.toFloat() }
+    val tripPeaks = remember(enrichedPoints, hasElevation) {
+        TripAnalytics.findTripPeaks(enrichedPoints, hasElevation)
     }
+    val highlights = remember(enrichedPoints, movingStats, tripPeaks, hasElevation) {
+        TripAnalytics.computeHighlights(enrichedPoints, movingStats, tripPeaks, hasElevation)
+    }
+
+    val replaySample = remember(enrichedPoints, replayProgress, isReplayActive) {
+        if (isReplayActive && enrichedPoints.size >= 2) {
+            TripAnalytics.sampleAtProgress(enrichedPoints, replayProgress)
+        } else {
+            null
+        }
+    }
+
+    // Drive smooth 60fps replay playback via frame clock
+    LaunchedEffect(isReplaying, replaySpeed, enrichedPoints.size) {
+        if (!isReplaying || enrichedPoints.size < 2) return@LaunchedEffect
+        var lastNanos = withFrameNanos { it }
+        while (isReplaying && replayProgress < 1f) {
+            val nowNanos = withFrameNanos { it }
+            val dtSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+            lastNanos = nowNanos
+            val deltaProgress = dtSec * (replaySpeed / BASE_REPLAY_DURATION_SEC)
+            val next = (replayProgress + deltaProgress).coerceIn(0f, 1f)
+            replayProgress = next
+            selectedPointIndex = TripAnalytics.sampleAtProgress(enrichedPoints, next)?.nearestIndex
+            if (next >= 1f) {
+                isReplaying = false
+            }
+        }
+    }
+
+    fun toggleReplay() {
+        if (enrichedPoints.size < 2) return
+        if (isReplaying) {
+            isReplaying = false
+        } else {
+            if (!isReplayActive || replayProgress >= 1f) {
+                replayProgress = 0f
+            }
+            isReplayActive = true
+            isReplaying = true
+        }
+    }
+
+    fun seekReplay(newProgress: Float) {
+        if (enrichedPoints.size < 2) return
+        isReplaying = false
+        isReplayActive = true
+        val clamped = newProgress.coerceIn(0f, 1f)
+        replayProgress = clamped
+        selectedPointIndex = TripAnalytics.sampleAtProgress(enrichedPoints, clamped)?.nearestIndex
+    }
+
+    fun stopReplay() {
+        isReplaying = false
+        isReplayActive = false
+        replayProgress = 0f
+        selectedPointIndex = null
+        followReplayCamera = false
+    }
+
     val activePoint = selectedPointIndex?.let { enrichedPoints.getOrNull(it) }
     val currentStylePair = analyticsMapStyles[mapStyleIndex]
+    val dateSubtitle = remember(session.startTimeMillis) {
+        DateFormat.format("MMM dd, yyyy • hh:mm a", Date(session.startTimeMillis)).toString()
+    }
 
     val modeIcon = when (session.transportMode) {
         "Bike" -> Icons.AutoMirrored.Filled.DirectionsBike
@@ -133,8 +227,14 @@ fun TripAnalyticsScreen(
 
     val topPaddingPx = with(density) { 120.dp.toPx().toDouble() }
     val bottomPaddingPx = with(density) {
-        if (isMapExpanded) 120.dp.toPx().toDouble() else (sheetPeekHeight + 48.dp).toPx().toDouble()
+        when {
+            isMapExpanded && isReplayActive -> 230.dp.toPx().toDouble()
+            isMapExpanded -> 170.dp.toPx().toDouble()
+            else -> (sheetPeekHeight + 48.dp).toPx().toDouble()
+        }
     }
+
+    val anim = animFraction.value
 
     BackHandler {
         when {
@@ -152,28 +252,30 @@ fun TripAnalyticsScreen(
             .background(Color(0xFF0F111A))
     ) {
         if (isMapExpanded) {
-            // 100% Fullscreen Interactive Map
             Box(modifier = Modifier.fillMaxSize()) {
                 SpeedGradientRouteMap(
                     points = enrichedPoints,
                     speedRange = speedRange,
                     styleUri = currentStylePair.first,
                     selectedPointIndex = selectedPointIndex,
+                    peaks = tripPeaks,
+                    replaySample = replaySample,
+                    followReplayCamera = followReplayCamera,
+                    isAlignedToTravelDirection = isAlignedToTravelDirection,
+                    onManualRotate = { isAlignedToTravelDirection = false },
+                    onBearingChanged = { mapBearingDegrees = it },
                     fitTrigger = fitTrigger,
                     topPaddingPx = topPaddingPx,
                     bottomPaddingPx = bottomPaddingPx,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Top transparent scrim + minimal header
                 MapOverlayHeader(
                     title = "${session.transportMode} Trip",
-                    subtitle = "aste • ${currentStylePair.second} Map",
+                    subtitle = dateSubtitle,
                     modeIcon = modeIcon,
                     onBack = { isMapExpanded = false },
-                    onShare = {
-                        shareTripGpx(context, session, trackPoints)
-                    },
+                    onShare = { shareTripGpx(context, session, trackPoints) },
                     menuExpanded = showOverflowMenu,
                     onMenuExpandedChange = { showOverflowMenu = it },
                     currentStyleLabel = currentStylePair.second,
@@ -182,33 +284,84 @@ fun TripAnalyticsScreen(
                     onDeleteClick = { showDeleteDialog = true }
                 )
 
-                // Bottom-right exit fullscreen square button
-                MapSquareActionButton(
-                    icon = Icons.Default.FullscreenExit,
-                    contentDescription = "Exit fullscreen",
-                    onClick = { isMapExpanded = false },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .navigationBarsPadding()
-                        .padding(end = 16.dp, bottom = 92.dp)
-                )
-
-                // Compact gradient bar at bottom
-                Box(
+                // Unified bottom stack so Replay / Exit Fullscreen always sit cleanly 12.dp above the bottom bar
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF12141E).copy(alpha = 0.88f))
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ThinGradientSpeedBar(speedRange = speedRange)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (!isReplayActive && enrichedPoints.size >= 2) {
+                            Arrangement.SpaceBetween
+                        } else {
+                            Arrangement.End
+                        },
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        if (!isReplayActive && enrichedPoints.size >= 2) {
+                            MapSquareActionButton(
+                                icon = Icons.Default.PlayArrow,
+                                contentDescription = "Replay trip",
+                                onClick = { toggleReplay() },
+                                tint = Color(TripAnalytics.COLOR_GREEN)
+                            )
+                        }
+
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            MapDirectionButton(
+                                bearingDegrees = mapBearingDegrees,
+                                isAlignedToTravelDirection = isAlignedToTravelDirection,
+                                onClick = { isAlignedToTravelDirection = !isAlignedToTravelDirection },
+                                size = 40.dp,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            MapSquareActionButton(
+                                icon = Icons.Default.FullscreenExit,
+                                contentDescription = "Exit fullscreen",
+                                onClick = { isMapExpanded = false }
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF12141E).copy(alpha = 0.90f))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AnimatedVisibility(visible = isReplayActive && enrichedPoints.size >= 2) {
+                            ReplayControlRow(
+                                isReplaying = isReplaying,
+                                isReplayActive = isReplayActive,
+                                progress = replayProgress,
+                                speedMultiplier = replaySpeed,
+                                followCamera = followReplayCamera,
+                                elapsedSeconds = replaySample?.elapsedSeconds ?: 0L,
+                                totalSeconds = enrichedPoints.last().elapsedSeconds,
+                                onTogglePlay = { toggleReplay() },
+                                onSeek = { seekReplay(it) },
+                                onCycleSpeed = {
+                                    replaySpeedIndex = (replaySpeedIndex + 1) % replaySpeedMultipliers.size
+                                },
+                                onToggleFollow = { followReplayCamera = !followReplayCamera },
+                                onStopReplay = { stopReplay() }
+                            )
+                        }
+                        ThinGradientSpeedBar(speedRange = speedRange)
+                    }
                 }
             }
         } else {
-            // Strava / iGPSPORT-style full-bleed map + draggable detail bottom sheet
             BottomSheetScaffold(
                 scaffoldState = scaffoldState,
                 sheetPeekHeight = sheetPeekHeight,
@@ -241,11 +394,11 @@ fun TripAnalyticsScreen(
                             start = 20.dp,
                             end = 20.dp,
                             top = 4.dp,
-                            bottom = 36.dp
+                            bottom = 32.dp
                         ),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // 1. Title + Date on left, HERO Distance on right
+                        // 1. Title + Date on left, Animated HERO Distance on right
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -274,7 +427,11 @@ fun TripAnalyticsScreen(
 
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
-                                        text = String.format(Locale.US, "%.2f", session.distanceMeters / 1000.0),
+                                        text = String.format(
+                                            Locale.US,
+                                            "%.2f",
+                                            (session.distanceMeters / 1000.0) * anim
+                                        ),
                                         fontSize = 32.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
@@ -297,44 +454,72 @@ fun TripAnalyticsScreen(
                             ThinGradientSpeedBar(speedRange = speedRange)
                         }
 
-                        // 3. Clean 3-column typographic stat grid (matches reference screen)
+                        // 3. Moving / Total / Stopped Time + Avg / Max / Pace or Elev (animated count-up)
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth()) {
                                     TypoStatCell(
-                                        label = "Duration",
-                                        value = formatDuration(session.durationSeconds, alwaysShowHours = true),
+                                        label = "Moving Time",
+                                        value = formatDuration(
+                                            (movingStats.movingSeconds * anim).toLong(),
+                                            alwaysShowHours = true
+                                        ),
                                         unit = "",
                                         modifier = Modifier.weight(1f)
                                     )
                                     TypoStatCell(
+                                        label = "Total Time",
+                                        value = formatDuration(
+                                            (session.durationSeconds * anim).toLong(),
+                                            alwaysShowHours = true
+                                        ),
+                                        unit = "",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TypoStatCell(
+                                        label = "Stopped",
+                                        value = formatDuration((movingStats.stoppedSeconds * anim).toLong()),
+                                        unit = "",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                val displayAvgSpd = if (movingStats.movingAvgSpeedKmH > 0.0) {
+                                    movingStats.movingAvgSpeedKmH
+                                } else {
+                                    session.avgSpeedKmH
+                                }
+
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    TypoStatCell(
                                         label = "Avg Speed",
-                                        value = TripAnalytics.formatSpeedValue(session.avgSpeedKmH),
+                                        value = TripAnalytics.formatSpeedValue(displayAvgSpd * anim),
                                         unit = "km/h",
                                         modifier = Modifier.weight(1f)
                                     )
                                     TypoStatCell(
                                         label = "Max Speed",
-                                        value = TripAnalytics.formatSpeedValue(session.maxSpeedKmH),
+                                        value = TripAnalytics.formatSpeedValue(session.maxSpeedKmH * anim),
                                         unit = "km/h",
                                         modifier = Modifier.weight(1f)
                                     )
-                                }
-
-                                Row(modifier = Modifier.fillMaxWidth()) {
                                     if (session.transportMode == "Walk") {
                                         TypoStatCell(
                                             label = "Avg Pace",
-                                            value = TripAnalytics.formatPaceMinPerKm(session.avgSpeedKmH)
+                                            value = TripAnalytics.formatPaceMinPerKm(displayAvgSpd)
                                                 .replace(" /km", ""),
-                                            unit = if (session.avgSpeedKmH >= 0.5) "/km" else "",
+                                            unit = if (displayAvgSpd >= 0.5) "/km" else "",
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
                                         TypoStatCell(
-                                            label = "Max Alt.",
+                                            label = "Elev. Gain",
                                             value = if (hasElevation) {
-                                                String.format(Locale.US, "%.0f", session.maxElevationMeters)
+                                                String.format(
+                                                    Locale.US,
+                                                    "%.0f",
+                                                    session.elevationGainMeters * anim
+                                                )
                                             } else {
                                                 "--"
                                             },
@@ -342,122 +527,92 @@ fun TripAnalyticsScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
-                                    TypoStatCell(
-                                        label = "Elev. Gain",
-                                        value = if (hasElevation) {
-                                            String.format(Locale.US, "%.0f", session.elevationGainMeters)
-                                        } else {
-                                            "--"
-                                        },
-                                        unit = if (hasElevation) "m" else "",
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TypoStatCell(
-                                        label = "Min Alt.",
-                                        value = if (hasElevation) {
-                                            String.format(Locale.US, "%.0f", session.minElevationMeters)
-                                        } else {
-                                            "--"
-                                        },
-                                        unit = if (hasElevation) "m" else "",
-                                        modifier = Modifier.weight(1f)
-                                    )
                                 }
                             }
                         }
 
-                        // Subtle divider before expanded analytics
+                        // 4. Auto-Detected Highlights (tappable to jump to peak point on map & chart)
+                        if (!isLoading && highlights.isNotEmpty()) {
+                            item {
+                                HighlightsStrip(
+                                    highlights = highlights,
+                                    onHighlightClick = { highlight ->
+                                        highlight.targetIndex?.let { idx ->
+                                            isReplaying = false
+                                            isReplayActive = false
+                                            selectedPointIndex = idx
+                                            val frac = if (enrichedPoints.size > 1) {
+                                                idx.toFloat() / (enrichedPoints.size - 1).toFloat()
+                                            } else {
+                                                0f
+                                            }
+                                            replayProgress = frac
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
                         item {
                             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                         }
 
-                        // 4. Scrub Readout Banner (when scrubbing charts)
+                        // 5. Scrub / Replay Readout Banner
                         item {
-                            AnimatedVisibility(visible = activePoint != null) {
-                                activePoint?.let { pt ->
-                                    ScrubReadoutBanner(
-                                        speedKmH = pt.effectiveSpeedKmH,
-                                        altitudeMeters = pt.point.altitudeMeters,
-                                        hasElevation = hasElevation,
-                                        distanceKm = pt.cumulativeDistanceMeters / 1000.0,
-                                        elapsedSeconds = pt.elapsedSeconds,
-                                        onClear = { selectedPointIndex = null }
-                                    )
-                                }
+                            AnimatedVisibility(visible = replaySample != null || activePoint != null) {
+                                val spd = replaySample?.speedKmH ?: activePoint?.effectiveSpeedKmH ?: 0.0
+                                val alt = replaySample?.altitudeMeters ?: activePoint?.point?.altitudeMeters ?: 0.0
+                                val dist = (replaySample?.distanceMeters ?: activePoint?.cumulativeDistanceMeters ?: 0.0) / 1000.0
+                                val sec = replaySample?.elapsedSeconds ?: activePoint?.elapsedSeconds ?: 0L
+                                ScrubReadoutBanner(
+                                    speedKmH = spd,
+                                    altitudeMeters = alt,
+                                    hasElevation = hasElevation,
+                                    distanceKm = dist,
+                                    elapsedSeconds = sec,
+                                    onClear = { stopReplay() }
+                                )
                             }
                         }
 
-                        // 5. Speed Distribution Bar
+                        // 6. Flat Speed Distribution Bar (animated reveal)
                         if (!isLoading && enrichedPoints.size >= 2) {
                             item {
-                                SpeedDistributionCard(
+                                SpeedDistributionSection(
                                     distribution = speedDistribution,
-                                    speedRange = speedRange
+                                    speedRange = speedRange,
+                                    animFraction = anim
                                 )
                             }
-                        }
-
-                        // 6. Interactive Speed Profile Chart
-                        item {
-                            AnalyticsGraph(
-                                title = "Speed Profile",
-                                unitLabel = "km/h",
-                                points = trackPoints,
-                                graphType = GraphType.SPEED,
-                                valuesOverride = speedChartValues,
-                                selectedIndex = selectedPointIndex,
-                                onScrubIndexChanged = { selectedPointIndex = it },
-                                lineColor = Color(TripAnalytics.COLOR_ORANGE),
-                                fillGradient = listOf(
-                                    Color(TripAnalytics.COLOR_ORANGE).copy(alpha = 0.35f),
-                                    Color.Transparent
-                                )
-                            )
-                        }
-
-                        // 7. Interactive Elevation Profile Chart
-                        item {
-                            AnalyticsGraph(
-                                title = "Elevation Profile",
-                                unitLabel = "Meters",
-                                points = trackPoints,
-                                graphType = GraphType.ELEVATION,
-                                valuesOverride = if (hasElevation) elevationChartValues else null,
-                                selectedIndex = if (hasElevation) selectedPointIndex else null,
-                                onScrubIndexChanged = if (hasElevation) {
-                                    { selectedPointIndex = it }
-                                } else {
-                                    null
-                                },
-                                emptyMessage = if (!isLoading && !hasElevation) {
-                                    "No elevation data recorded"
-                                } else {
-                                    null
-                                },
-                                lineColor = Color(TripAnalytics.COLOR_GREEN),
-                                fillGradient = listOf(
-                                    Color(TripAnalytics.COLOR_GREEN).copy(alpha = 0.30f),
-                                    Color.Transparent
-                                )
-                            )
-                        }
-
-                        // 8. Collapsible Per-Km Splits Table
-                        if (!isLoading && kmSplits.isNotEmpty()) {
                             item {
-                                KmSplitsCard(
-                                    splits = kmSplits,
-                                    isWalkMode = session.transportMode == "Walk",
-                                    hasElevation = hasElevation,
-                                    expanded = isSplitsExpanded,
-                                    onToggle = { isSplitsExpanded = !isSplitsExpanded }
-                                )
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                             }
+                        }
+
+                        // 7. Combined Flat Dual-Axis Altitude (green, left) & Speed (blue, right) Graph
+                        item {
+                            CombinedSpeedAltitudeGraph(
+                                points = enrichedPoints,
+                                hasElevation = hasElevation,
+                                peaks = tripPeaks,
+                                selectedIndex = selectedPointIndex,
+                                onScrubIndexChanged = { idx ->
+                                    isReplaying = false
+                                    isReplayActive = false
+                                    selectedPointIndex = idx
+                                    if (idx != null && enrichedPoints.size > 1) {
+                                        replayProgress = idx.toFloat() / (enrichedPoints.size - 1).toFloat()
+                                    }
+                                }
+                            )
+                        }
+
+                        item {
+                            Spacer(modifier = Modifier.navigationBarsPadding())
                         }
                     }
                 }
             ) {
-                // Full-bleed edge-to-edge map behind the top overlay header & bottom sheet
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (isLoading) {
                         Box(
@@ -477,6 +632,12 @@ fun TripAnalyticsScreen(
                             speedRange = speedRange,
                             styleUri = currentStylePair.first,
                             selectedPointIndex = selectedPointIndex,
+                            peaks = tripPeaks,
+                            replaySample = replaySample,
+                            followReplayCamera = followReplayCamera,
+                            isAlignedToTravelDirection = isAlignedToTravelDirection,
+                            onManualRotate = { isAlignedToTravelDirection = false },
+                            onBearingChanged = { mapBearingDegrees = it },
                             fitTrigger = fitTrigger,
                             topPaddingPx = topPaddingPx,
                             bottomPaddingPx = bottomPaddingPx,
@@ -484,10 +645,9 @@ fun TripAnalyticsScreen(
                         )
                     }
 
-                    // Transparent overlay header (matching screenshot: back, avatar badge, title, share, overflow)
                     MapOverlayHeader(
                         title = "${session.transportMode} Trip",
-                        subtitle = "aste • GPS Recorded",
+                        subtitle = dateSubtitle,
                         modeIcon = modeIcon,
                         onBack = onBack,
                         onShare = { shareTripGpx(context, session, trackPoints) },
@@ -499,32 +659,86 @@ fun TripAnalyticsScreen(
                         onDeleteClick = { showDeleteDialog = true }
                     )
 
-                    // Square expand fullscreen button at bottom-right of visible map area
                     if (!isLoading) {
-                        MapSquareActionButton(
-                            icon = Icons.Default.Fullscreen,
-                            contentDescription = "Expand map",
-                            onClick = { isMapExpanded = true },
+                        if (isReplayActive && enrichedPoints.size >= 2) {
+                            // Timeline scrubber appears on the map only while replay is active
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .padding(bottom = sheetPeekHeight + 12.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color(0xFF12141E).copy(alpha = 0.92f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                ReplayControlRow(
+                                    isReplaying = isReplaying,
+                                    isReplayActive = isReplayActive,
+                                    progress = replayProgress,
+                                    speedMultiplier = replaySpeed,
+                                    followCamera = followReplayCamera,
+                                    elapsedSeconds = replaySample?.elapsedSeconds ?: 0L,
+                                    totalSeconds = enrichedPoints.last().elapsedSeconds,
+                                    onTogglePlay = { toggleReplay() },
+                                    onSeek = { seekReplay(it) },
+                                    onCycleSpeed = {
+                                        replaySpeedIndex = (replaySpeedIndex + 1) % replaySpeedMultipliers.size
+                                    },
+                                    onToggleFollow = { followReplayCamera = !followReplayCamera },
+                                    onStopReplay = { stopReplay() }
+                                )
+                            }
+                        }
+
+                        // Bottom-left Replay button opposite fullscreen icon
+                        if (!isReplayActive && enrichedPoints.size >= 2) {
+                            MapSquareActionButton(
+                                icon = Icons.Default.PlayArrow,
+                                contentDescription = "Replay trip",
+                                onClick = { toggleReplay() },
+                                tint = Color(TripAnalytics.COLOR_GREEN),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 16.dp, bottom = sheetPeekHeight + 16.dp)
+                            )
+                        }
+
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 16.dp, bottom = sheetPeekHeight + 16.dp)
-                        )
+                                .padding(
+                                    end = 16.dp,
+                                    bottom = if (isReplayActive) sheetPeekHeight + 92.dp else sheetPeekHeight + 16.dp
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            MapDirectionButton(
+                                bearingDegrees = mapBearingDegrees,
+                                isAlignedToTravelDirection = isAlignedToTravelDirection,
+                                onClick = { isAlignedToTravelDirection = !isAlignedToTravelDirection },
+                                size = 40.dp,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            MapSquareActionButton(
+                                icon = Icons.Default.Fullscreen,
+                                contentDescription = "Expand map",
+                                onClick = { isMapExpanded = true }
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Delete confirmation dialog
         if (showDeleteDialog) {
             AlertDialog(
                 onDismissRequest = { showDeleteDialog = false },
                 containerColor = Color(0xFF1A1C28),
                 title = {
-                    Text(
-                        text = "Delete Trip?",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+                    Text(text = "Delete Trip?", fontWeight = FontWeight.Bold, color = Color.White)
                 },
                 text = {
                     Text(
@@ -566,6 +780,180 @@ private fun shareTripGpx(
 }
 
 @Composable
+private fun HighlightsStrip(
+    highlights: List<TripHighlight>,
+    onHighlightClick: (TripHighlight) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        highlights.forEach { item ->
+            val (icon, accent) = when (item.title) {
+                "Top Speed" -> Icons.Default.Bolt to Color(0xFFFF5722)
+                "Highest Point" -> Icons.Default.Terrain to Color(0xFF00C853)
+                "Stopped" -> Icons.Default.Timer to Color(0xFFFFB74D)
+                else -> Icons.Default.PlayArrow to Color(0xFF448AFF)
+            }
+            val clickable = item.targetIndex != null
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.12f))
+                    .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                    .then(
+                        if (clickable) Modifier.clickable { onHighlightClick(item) } else Modifier
+                    )
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = item.title,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "${item.title}: ",
+                    fontSize = 11.sp,
+                    color = Color.White.copy(alpha = 0.65f)
+                )
+                Text(
+                    text = item.value,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayControlRow(
+    isReplaying: Boolean,
+    isReplayActive: Boolean,
+    progress: Float,
+    speedMultiplier: Int,
+    followCamera: Boolean,
+    elapsedSeconds: Long,
+    totalSeconds: Long,
+    onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onStopReplay: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(Color(TripAnalytics.COLOR_GREEN))
+                    .clickable(onClick = onTogglePlay),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isReplaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isReplaying) "Pause replay" else "Play replay",
+                    tint = Color(0xFF071A10),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Slider(
+                    value = progress,
+                    onValueChange = onSeek,
+                    modifier = Modifier.height(22.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = Color(TripAnalytics.COLOR_GREEN),
+                        inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatDuration(elapsedSeconds),
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.62f)
+                    )
+                    Text(
+                        text = "Replay",
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.45f)
+                    )
+                    Text(
+                        text = formatDuration(totalSeconds),
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.62f)
+                    )
+                }
+            }
+
+            // Speed multiplier toggle chip
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White.copy(alpha = 0.10f))
+                    .clickable(onClick = onCycleSpeed)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${speedMultiplier}×",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            // Follow camera toggle
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (followCamera) Color(TripAnalytics.COLOR_GREEN).copy(alpha = 0.22f)
+                        else Color.White.copy(alpha = 0.08f)
+                    )
+                    .clickable(onClick = onToggleFollow),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.MyLocation,
+                    contentDescription = "Follow replay on map",
+                    tint = if (followCamera) Color(TripAnalytics.COLOR_GREEN) else Color.White.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            if (isReplayActive) {
+                IconButton(onClick = onStopReplay, modifier = Modifier.size(26.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Exit replay",
+                        tint = Color.White.copy(alpha = 0.6f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MapOverlayHeader(
     title: String,
     subtitle: String,
@@ -579,7 +967,6 @@ private fun MapOverlayHeader(
     onFitRoute: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
-    // Subtle dark gradient scrim at top so white icons stay readable over Light/Satellite maps
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -707,7 +1094,8 @@ private fun MapSquareActionButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White
 ) {
     Box(
         modifier = modifier
@@ -721,7 +1109,7 @@ private fun MapSquareActionButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = Color.White,
+            tint = tint,
             modifier = Modifier.size(22.dp)
         )
     }
@@ -863,21 +1251,18 @@ private fun MiniStat(label: String, value: String) {
 }
 
 @Composable
-private fun SpeedDistributionCard(
+private fun SpeedDistributionSection(
     distribution: SpeedDistribution,
-    speedRange: SpeedRange
+    speedRange: SpeedRange,
+    animFraction: Float
 ) {
-    val shape = RoundedCornerShape(20.dp)
     val t1 = speedRange.minKmH + (speedRange.maxKmH - speedRange.minKmH) / 3.0
     val t2 = speedRange.minKmH + (speedRange.maxKmH - speedRange.minKmH) * 2.0 / 3.0
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xFF1A1D2B))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .padding(16.dp),
+            .padding(vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
@@ -887,36 +1272,42 @@ private fun SpeedDistributionCard(
             color = Color.White
         )
 
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(10.dp)
                 .clip(RoundedCornerShape(5.dp))
                 .background(Color(0xFF2C3044))
         ) {
-            if (distribution.slowPercent > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .weight(distribution.slowPercent.toFloat())
-                        .background(Color(TripAnalytics.COLOR_GREEN))
-                )
-            }
-            if (distribution.moderatePercent > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .weight(distribution.moderatePercent.toFloat())
-                        .background(Color(TripAnalytics.COLOR_ORANGE))
-                )
-            }
-            if (distribution.fastPercent > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .weight(distribution.fastPercent.toFloat())
-                        .background(Color(TripAnalytics.COLOR_RED))
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(animFraction.coerceIn(0f, 1f))
+            ) {
+                if (distribution.slowPercent > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(distribution.slowPercent.toFloat())
+                            .background(Color(TripAnalytics.COLOR_GREEN))
+                    )
+                }
+                if (distribution.moderatePercent > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(distribution.moderatePercent.toFloat())
+                            .background(Color(TripAnalytics.COLOR_ORANGE))
+                    )
+                }
+                if (distribution.fastPercent > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .weight(distribution.fastPercent.toFloat())
+                            .background(Color(TripAnalytics.COLOR_RED))
+                    )
+                }
             }
         }
 
@@ -932,7 +1323,7 @@ private fun SpeedDistributionCard(
             ZoneLegend(
                 color = Color(TripAnalytics.COLOR_ORANGE),
                 title = "Steady ${distribution.moderatePercent}%",
-                range = "${TripAnalytics.formatSpeedValue(t1)}–${TripAnalytics.formatSpeedValue(t2)}"
+                range = "${TripAnalytics.formatSpeedValue(t1)}–${TripAnalytics.formatSpeedValue(t2)} km/h"
             )
             ZoneLegend(
                 color = Color(TripAnalytics.COLOR_RED),
@@ -968,120 +1359,5 @@ private fun ZoneLegend(color: Color, title: String, range: String) {
             fontSize = 9.sp,
             color = Color.White.copy(alpha = 0.55f)
         )
-    }
-}
-
-@Composable
-private fun KmSplitsCard(
-    splits: List<KmSplit>,
-    isWalkMode: Boolean,
-    hasElevation: Boolean,
-    expanded: Boolean,
-    onToggle: () -> Unit
-) {
-    val shape = RoundedCornerShape(20.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xFF1A1D2B))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape)
-            .padding(16.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggle),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Splits (${splits.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "Collapse splits" else "Expand splits",
-                tint = Color.White.copy(alpha = 0.7f)
-            )
-        }
-
-        AnimatedVisibility(visible = expanded) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("#", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.weight(0.5f))
-                    Text("Dist", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.weight(1f))
-                    Text("Time", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.weight(1f))
-                    Text(
-                        if (isWalkMode) "Pace" else "Speed",
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.5f),
-                        modifier = Modifier.weight(1.2f)
-                    )
-                    if (hasElevation) {
-                        Text("Elev Δ", fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), modifier = Modifier.weight(0.8f))
-                    }
-                }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-
-                splits.forEach { split ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${split.splitNumber}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier.weight(0.5f)
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2f km", split.distanceMeters / 1000.0),
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = formatDuration(split.durationSeconds),
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = if (isWalkMode) {
-                                TripAnalytics.formatPaceMinPerKm(split.avgSpeedKmH)
-                            } else {
-                                "${TripAnalytics.formatSpeedValue(split.avgSpeedKmH)} km/h"
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(TripAnalytics.COLOR_YELLOW),
-                            modifier = Modifier.weight(1.2f)
-                        )
-                        if (hasElevation) {
-                            val sign = if (split.elevationDeltaMeters > 0) "+" else ""
-                            Text(
-                                text = String.format(Locale.US, "%s%.0fm", sign, split.elevationDeltaMeters),
-                                fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.7f),
-                                modifier = Modifier.weight(0.8f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

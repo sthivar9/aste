@@ -49,8 +49,9 @@ object ProfileStatsCalculator {
         nowMillis: Long = System.currentTimeMillis()
     ): List<RideSessionEntity> {
         val minTime = when (timeFilter) {
-            ProfileTimeFilter.WEEK -> nowMillis - 7L * ONE_DAY_MILLIS
-            ProfileTimeFilter.MONTH -> nowMillis - 30L * ONE_DAY_MILLIS
+            // Match calendar-day boundaries used by computeWeeklyBars & computeWeeklyActiveDistanceKm.
+            ProfileTimeFilter.WEEK -> startOfDayMillis(nowMillis) - 6L * ONE_DAY_MILLIS
+            ProfileTimeFilter.MONTH -> startOfDayMillis(nowMillis) - 29L * ONE_DAY_MILLIS
             ProfileTimeFilter.ALL -> Long.MIN_VALUE
         }
 

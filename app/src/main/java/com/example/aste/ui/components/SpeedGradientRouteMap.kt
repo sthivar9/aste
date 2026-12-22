@@ -11,13 +11,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.example.aste.utils.EnrichedTrackPoint
+import com.example.aste.utils.ReplaySample
 import com.example.aste.utils.SpeedRange
 import com.example.aste.utils.TripAnalytics
+import com.example.aste.utils.TripPeaks
 import com.mapbox.geojson.Feature
 import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
@@ -32,6 +37,7 @@ import com.mapbox.maps.extension.compose.style.MapStyle
 import com.mapbox.maps.extension.style.expressions.dsl.generated.interpolate
 import com.mapbox.maps.extension.style.layers.addLayer
 import com.mapbox.maps.extension.style.layers.generated.CircleLayer
+import com.mapbox.maps.extension.style.layers.generated.LineLayer
 import com.mapbox.maps.extension.style.layers.generated.circleLayer
 import com.mapbox.maps.extension.style.layers.generated.lineLayer
 import com.mapbox.maps.extension.style.layers.generated.symbolLayer
@@ -42,9 +48,12 @@ import com.mapbox.maps.extension.style.sources.addSource
 import com.mapbox.maps.extension.style.sources.generated.GeoJsonSource
 import com.mapbox.maps.extension.style.sources.generated.geoJsonSource
 import com.mapbox.maps.extension.style.sources.getSourceAs
+import com.mapbox.android.gestures.RotateGestureDetector
 import com.mapbox.maps.plugin.animation.MapAnimationOptions
 import com.mapbox.maps.plugin.attribution.attribution
 import com.mapbox.maps.plugin.compass.compass
+import com.mapbox.maps.plugin.gestures.OnRotateListener
+import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.logo.logo
 import com.mapbox.maps.plugin.scalebar.scalebar
 
@@ -52,12 +61,23 @@ private const val ROUTE_SOURCE_ID = "analytics-route-source"
 private const val ROUTE_CASING_LAYER_ID = "analytics-route-casing-layer"
 private const val ROUTE_LINE_LAYER_ID = "analytics-route-line-layer"
 
+private const val REPLAY_TRAIL_SOURCE_ID = "analytics-replay-trail-source"
+private const val REPLAY_TRAIL_LAYER_ID = "analytics-replay-trail-layer"
+
 private const val START_POINT_SOURCE_ID = "analytics-start-source"
 private const val START_POINT_LAYER_ID = "analytics-start-layer"
 
 private const val END_POINT_SOURCE_ID = "analytics-end-source"
 private const val END_POINT_LAYER_ID = "analytics-end-layer"
 private const val FINISH_ICON_ID = "analytics-finish-checkered-icon"
+
+private const val TOP_SPEED_SOURCE_ID = "analytics-top-speed-source"
+private const val TOP_SPEED_LAYER_ID = "analytics-top-speed-layer"
+private const val TOP_SPEED_ICON_ID = "analytics-top-speed-icon"
+
+private const val PEAK_ELEV_SOURCE_ID = "analytics-peak-elev-source"
+private const val PEAK_ELEV_LAYER_ID = "analytics-peak-elev-layer"
+private const val PEAK_ELEV_ICON_ID = "analytics-peak-elev-icon"
 
 private const val SCRUB_POINT_SOURCE_ID = "analytics-scrub-source"
 private const val SCRUB_POINT_LAYER_ID = "analytics-scrub-layer"
@@ -70,6 +90,12 @@ fun SpeedGradientRouteMap(
     speedRange: SpeedRange,
     styleUri: String = Style.DARK,
     selectedPointIndex: Int? = null,
+    peaks: TripPeaks? = null,
+    replaySample: ReplaySample? = null,
+    followReplayCamera: Boolean = false,
+    isAlignedToTravelDirection: Boolean = false,
+    onManualRotate: () -> Unit = {},
+    onBearingChanged: (Double) -> Unit = {},
     fitTrigger: Int = 0,
     topPaddingPx: Double = 220.0,
     bottomPaddingPx: Double = 120.0,
@@ -100,6 +126,8 @@ fun SpeedGradientRouteMap(
     }
 
     val finishFlagBitmap = remember { createCheckeredFlagBitmap(sizePx = 56) }
+    val topSpeedBitmap = remember { createTopSpeedBadgeBitmap(sizePx = 52) }
+    val peakElevBitmap = remember { createPeakElevationBadgeBitmap(sizePx = 52) }
 
     val mapViewportState = rememberMapViewportState {
         setCameraOptions {
@@ -109,17 +137,62 @@ fun SpeedGradientRouteMap(
         }
     }
 
+    val currentBearing = mapViewportState.cameraState?.bearing ?: 0.0
+    var smoothedReplayBearing by remember { mutableDoubleStateOf(currentBearing) }
+
+    LaunchedEffect(currentBearing) {
+        onBearingChanged(currentBearing)
+    }
+
+    // Align camera bearing smoothly along shortest arc (keeping active dot centered).
+    LaunchedEffect(isAlignedToTravelDirection, routeGeoPoints) {
+        if (routeGeoPoints.size >= 2) {
+            val rawTarget = if (isAlignedToTravelDirection) {
+                TripAnalytics.computeRouteDirectionBearing(points, replaySample)
+            } else {
+                0.0
+            }
+            val startBearing = mapViewportState.cameraState?.bearing ?: currentBearing
+            val shortestTarget = startBearing + TripAnalytics.shortestAngleDeltaDegrees(startBearing, rawTarget)
+            smoothedReplayBearing = ((shortestTarget % 360.0) + 360.0) % 360.0
+
+            val builder = CameraOptions.Builder()
+                .bearing(shortestTarget)
+            if (replaySample != null) {
+                builder
+                    .center(Point.fromLngLat(replaySample.longitude, replaySample.latitude))
+                    .padding(EdgeInsets(topPaddingPx, 0.0, bottomPaddingPx, 0.0))
+            }
+            mapViewportState.flyTo(
+                cameraOptions = builder.build(),
+                animationOptions = MapAnimationOptions.mapAnimationOptions {
+                    duration(650)
+                }
+            )
+        }
+    }
+
     // Fit full route neatly within the visible map area (respecting header & bottom sheet).
     LaunchedEffect(routeGeoPoints, fitTrigger, topPaddingPx, bottomPaddingPx) {
         if (routeGeoPoints.size >= 2) {
-            val camera = mapViewportState.cameraForCoordinates(
+            val rawTarget = if (isAlignedToTravelDirection) {
+                TripAnalytics.computeRouteDirectionBearing(points, replaySample)
+            } else {
+                0.0
+            }
+            val baseCamera = mapViewportState.cameraForCoordinates(
                 coordinates = routeGeoPoints,
                 coordinatesPadding = EdgeInsets(topPaddingPx, 96.0, bottomPaddingPx, 96.0)
             )
+            val startBearing = mapViewportState.cameraState?.bearing ?: currentBearing
+            val shortestTarget = startBearing + TripAnalytics.shortestAngleDeltaDegrees(startBearing, rawTarget)
+            val camera = baseCamera.toBuilder()
+                .bearing(shortestTarget)
+                .build()
             mapViewportState.flyTo(
                 cameraOptions = camera,
                 animationOptions = MapAnimationOptions.mapAnimationOptions {
-                    duration(650)
+                    duration(700)
                 }
             )
         } else if (routeGeoPoints.size == 1) {
@@ -129,6 +202,33 @@ fun SpeedGradientRouteMap(
                     .zoom(15.5)
                     .padding(EdgeInsets(topPaddingPx, 0.0, bottomPaddingPx, 0.0))
                     .build()
+            )
+        }
+    }
+
+    // Keep replay dot centered in the visible map area with smooth damped heading rotation.
+    LaunchedEffect(replaySample, followReplayCamera, isAlignedToTravelDirection) {
+        if (replaySample != null && (followReplayCamera || isAlignedToTravelDirection)) {
+            val builder = CameraOptions.Builder()
+            if (followReplayCamera) {
+                builder
+                    .center(Point.fromLngLat(replaySample.longitude, replaySample.latitude))
+                    .padding(EdgeInsets(topPaddingPx, 0.0, bottomPaddingPx, 0.0))
+            }
+            if (isAlignedToTravelDirection) {
+                val targetBearing = TripAnalytics.computeRouteDirectionBearing(points, replaySample)
+                smoothedReplayBearing = TripAnalytics.smoothBearingDegrees(
+                    current = smoothedReplayBearing,
+                    target = targetBearing,
+                    alpha = 0.12
+                )
+                builder.bearing(smoothedReplayBearing)
+            }
+            mapViewportState.easeTo(
+                cameraOptions = builder.build(),
+                animationOptions = MapAnimationOptions.mapAnimationOptions {
+                    duration(140)
+                }
             )
         }
     }
@@ -146,26 +246,40 @@ fun SpeedGradientRouteMap(
                 mapView.compass.enabled = false
                 mapView.logo.updateSettings { enabled = true }
                 mapView.attribution.updateSettings { enabled = true }
+                mapView.gestures.addOnRotateListener(object : OnRotateListener {
+                    override fun onRotateBegin(detector: RotateGestureDetector) {
+                        onManualRotate()
+                    }
+
+                    override fun onRotate(detector: RotateGestureDetector) {}
+                    override fun onRotateEnd(detector: RotateGestureDetector) {}
+                })
             } catch (_: Throwable) {
             }
         }
 
         // Render route GeoJSON LineLayer with continuous Green -> Yellow -> Orange -> Red gradient
-        MapEffect(routeGeoPoints, gradientStops, styleUri) { mapView ->
+        MapEffect(routeGeoPoints, gradientStops, peaks, styleUri) { mapView ->
             mapView.mapboxMap.getStyle { style ->
                 try {
                     listOf(
                         SCRUB_POINT_LAYER_ID,
+                        PEAK_ELEV_LAYER_ID,
+                        TOP_SPEED_LAYER_ID,
                         END_POINT_LAYER_ID,
                         START_POINT_LAYER_ID,
+                        REPLAY_TRAIL_LAYER_ID,
                         ROUTE_LINE_LAYER_ID,
                         ROUTE_CASING_LAYER_ID
                     ).forEach { if (style.styleLayerExists(it)) style.removeStyleLayer(it) }
 
                     listOf(
                         SCRUB_POINT_SOURCE_ID,
+                        PEAK_ELEV_SOURCE_ID,
+                        TOP_SPEED_SOURCE_ID,
                         END_POINT_SOURCE_ID,
                         START_POINT_SOURCE_ID,
+                        REPLAY_TRAIL_SOURCE_ID,
                         ROUTE_SOURCE_ID
                     ).forEach { if (style.styleSourceExists(it)) style.removeStyleSource(it) }
 
@@ -178,7 +292,6 @@ fun SpeedGradientRouteMap(
                             }
                         )
 
-                        // Subtle dark casing keeps route legible on both Satellite and Light maps
                         style.addLayer(
                             lineLayer(ROUTE_CASING_LAYER_ID, ROUTE_SOURCE_ID) {
                                 lineColor(0x99000000.toInt())
@@ -193,6 +306,7 @@ fun SpeedGradientRouteMap(
                                 lineWidth(5.5)
                                 lineCap(LineCap.ROUND)
                                 lineJoin(LineJoin.ROUND)
+                                lineOpacity(if (replaySample != null) 0.28 else 1.0)
                                 lineGradient(
                                     interpolate {
                                         linear()
@@ -205,6 +319,21 @@ fun SpeedGradientRouteMap(
                                         }
                                     }
                                 )
+                            }
+                        )
+
+                        // Replay progressive traveled trail layer (empty when not replaying)
+                        style.addSource(
+                            geoJsonSource(REPLAY_TRAIL_SOURCE_ID) {
+                                featureCollection(buildReplayTrailFeatures(routeGeoPoints, replaySample))
+                            }
+                        )
+                        style.addLayer(
+                            lineLayer(REPLAY_TRAIL_LAYER_ID, REPLAY_TRAIL_SOURCE_ID) {
+                                lineColor(TripAnalytics.COLOR_GREEN)
+                                lineWidth(6.2)
+                                lineCap(LineCap.ROUND)
+                                lineJoin(LineJoin.ROUND)
                             }
                         )
                     }
@@ -244,26 +373,59 @@ fun SpeedGradientRouteMap(
                         )
                     }
 
-                    // Live scrub marker updated smoothly when dragging across charts
-                    val initialScrubFeatures = buildScrubFeatures(points, selectedPointIndex)
+                    // Top Speed badge marker
+                    val topSpeedPt = peaks?.topSpeedIndex?.let { routeGeoPoints.getOrNull(it) }
+                    if (topSpeedPt != null) {
+                        if (style.getStyleImage(TOP_SPEED_ICON_ID) == null) {
+                            style.addImage(TOP_SPEED_ICON_ID, topSpeedBitmap)
+                        }
+                        style.addSource(
+                            geoJsonSource(TOP_SPEED_SOURCE_ID) {
+                                feature(Feature.fromGeometry(topSpeedPt))
+                            }
+                        )
+                        style.addLayer(
+                            symbolLayer(TOP_SPEED_LAYER_ID, TOP_SPEED_SOURCE_ID) {
+                                iconImage(TOP_SPEED_ICON_ID)
+                                iconAllowOverlap(true)
+                                iconIgnorePlacement(true)
+                                iconSize(0.70)
+                            }
+                        )
+                    }
+
+                    // Highest Elevation badge marker
+                    val peakElevPt = peaks?.highestElevationIndex?.let { routeGeoPoints.getOrNull(it) }
+                    if (peakElevPt != null) {
+                        if (style.getStyleImage(PEAK_ELEV_ICON_ID) == null) {
+                            style.addImage(PEAK_ELEV_ICON_ID, peakElevBitmap)
+                        }
+                        style.addSource(
+                            geoJsonSource(PEAK_ELEV_SOURCE_ID) {
+                                feature(Feature.fromGeometry(peakElevPt))
+                            }
+                        )
+                        style.addLayer(
+                            symbolLayer(PEAK_ELEV_LAYER_ID, PEAK_ELEV_SOURCE_ID) {
+                                iconImage(PEAK_ELEV_ICON_ID)
+                                iconAllowOverlap(true)
+                                iconIgnorePlacement(true)
+                                iconSize(0.68)
+                            }
+                        )
+                    }
+
+                    // Live scrub / replay marker
                     style.addSource(
                         geoJsonSource(SCRUB_POINT_SOURCE_ID) {
-                            featureCollection(initialScrubFeatures)
+                            featureCollection(buildActiveMarkerFeatures(points, selectedPointIndex, replaySample))
                         }
                     )
-                    val scrubColor = selectedPointIndex
-                        ?.let { points.getOrNull(it) }
-                        ?.let {
-                            TripAnalytics.computeSpeedColorArgb(
-                                TripAnalytics.normalizeSpeed(it.effectiveSpeedKmH, speedRange)
-                            )
-                        }
-                        ?: TripAnalytics.COLOR_YELLOW
-
+                    val initialColor = activeMarkerColor(points, selectedPointIndex, replaySample, speedRange)
                     style.addLayer(
                         circleLayer(SCRUB_POINT_LAYER_ID, SCRUB_POINT_SOURCE_ID) {
-                            circleRadius(9.0)
-                            circleColor(scrubColor)
+                            circleRadius(9.5)
+                            circleColor(initialColor)
                             circleStrokeColor(0xFFFFFFFF.toInt())
                             circleStrokeWidth(3.0)
                         }
@@ -273,20 +435,27 @@ fun SpeedGradientRouteMap(
             }
         }
 
-        // Lightweight scrub marker update
-        MapEffect(selectedPointIndex, points, speedRange) { mapView ->
+        // Fast lightweight updates during chart scrubbing or 60fps replay playback
+        MapEffect(selectedPointIndex, replaySample, routeGeoPoints, speedRange) { mapView ->
             mapView.mapboxMap.getStyle { style ->
                 try {
-                    val source = style.getSourceAs<GeoJsonSource>(SCRUB_POINT_SOURCE_ID)
-                    source?.featureCollection(buildScrubFeatures(points, selectedPointIndex))
+                    style.getSourceAs<GeoJsonSource>(SCRUB_POINT_SOURCE_ID)
+                        ?.featureCollection(buildActiveMarkerFeatures(points, selectedPointIndex, replaySample))
 
-                    val scrubLayer = style.getLayerAs<CircleLayer>(SCRUB_POINT_LAYER_ID)
-                    val activePoint = selectedPointIndex?.let { points.getOrNull(it) }
-                    if (activePoint != null && scrubLayer != null) {
-                        val color = TripAnalytics.computeSpeedColorArgb(
-                            TripAnalytics.normalizeSpeed(activePoint.effectiveSpeedKmH, speedRange)
+                    style.getLayerAs<CircleLayer>(SCRUB_POINT_LAYER_ID)
+                        ?.circleColor(activeMarkerColor(points, selectedPointIndex, replaySample, speedRange))
+
+                    val routeLayer = style.getLayerAs<LineLayer>(ROUTE_LINE_LAYER_ID)
+                    routeLayer?.lineOpacity(if (replaySample != null) 0.28 else 1.0)
+
+                    val trailSource = style.getSourceAs<GeoJsonSource>(REPLAY_TRAIL_SOURCE_ID)
+                    trailSource?.featureCollection(buildReplayTrailFeatures(routeGeoPoints, replaySample))
+
+                    if (replaySample != null) {
+                        val trailColor = TripAnalytics.computeSpeedColorArgb(
+                            TripAnalytics.normalizeSpeed(replaySample.speedKmH, speedRange)
                         )
-                        scrubLayer.circleColor(color)
+                        style.getLayerAs<LineLayer>(REPLAY_TRAIL_LAYER_ID)?.lineColor(trailColor)
                     }
                 } catch (_: Throwable) {
                 }
@@ -295,10 +464,28 @@ fun SpeedGradientRouteMap(
     }
 }
 
-private fun buildScrubFeatures(
+private fun activeMarkerColor(
     points: List<EnrichedTrackPoint>,
-    selectedIndex: Int?
+    selectedIndex: Int?,
+    replaySample: ReplaySample?,
+    speedRange: SpeedRange
+): Int {
+    val spd = replaySample?.speedKmH
+        ?: selectedIndex?.let { points.getOrNull(it)?.effectiveSpeedKmH }
+        ?: return TripAnalytics.COLOR_YELLOW
+    return TripAnalytics.computeSpeedColorArgb(TripAnalytics.normalizeSpeed(spd, speedRange))
+}
+
+private fun buildActiveMarkerFeatures(
+    points: List<EnrichedTrackPoint>,
+    selectedIndex: Int?,
+    replaySample: ReplaySample?
 ): FeatureCollection {
+    if (replaySample != null) {
+        return FeatureCollection.fromFeature(
+            Feature.fromGeometry(Point.fromLngLat(replaySample.longitude, replaySample.latitude))
+        )
+    }
     val active = selectedIndex?.let { points.getOrNull(it) }
     return if (active != null) {
         FeatureCollection.fromFeature(
@@ -309,9 +496,21 @@ private fun buildScrubFeatures(
     }
 }
 
-/**
- * Generates a circular checkered finish-flag bitmap for the route end pin.
- */
+private fun buildReplayTrailFeatures(
+    routeGeoPoints: List<Point>,
+    replaySample: ReplaySample?
+): FeatureCollection {
+    if (replaySample == null || routeGeoPoints.size < 2) {
+        return FeatureCollection.fromFeatures(emptyList())
+    }
+    val endIdx = replaySample.nearestIndex.coerceIn(0, routeGeoPoints.lastIndex)
+    val prefix = routeGeoPoints.subList(0, endIdx + 1).toMutableList()
+    val currentPt = Point.fromLngLat(replaySample.longitude, replaySample.latitude)
+    if (prefix.lastOrNull() != currentPt) prefix.add(currentPt)
+    if (prefix.size < 2) return FeatureCollection.fromFeatures(emptyList())
+    return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(prefix)))
+}
+
 private fun createCheckeredFlagBitmap(sizePx: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
@@ -319,16 +518,11 @@ private fun createCheckeredFlagBitmap(sizePx: Int): Bitmap {
     val borderWidth = sizePx * 0.09f
     val innerRadius = radius - borderWidth
 
-    // White outer border
-    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    canvas.drawCircle(radius, radius, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
-    }
-    canvas.drawCircle(radius, radius, radius, borderPaint)
+    })
 
-    // Clip to inner circle and draw checkerboard
-    val clipPath = Path().apply {
-        addCircle(radius, radius, innerRadius, Path.Direction.CW)
-    }
+    val clipPath = Path().apply { addCircle(radius, radius, innerRadius, Path.Direction.CW) }
     canvas.save()
     canvas.clipPath(clipPath)
 
@@ -336,29 +530,59 @@ private fun createCheckeredFlagBitmap(sizePx: Int): Bitmap {
     val cellSize = (innerRadius * 2f) / cells
     val startX = radius - innerRadius
     val startY = radius - innerRadius
-    val blackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.BLACK
-    }
-    val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-    }
+    val blackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK }
+    val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
 
     for (row in 0 until cells) {
         for (col in 0 until cells) {
-            val paint = if ((row + col) % 2 == 0) blackPaint else whitePaint
             val left = startX + col * cellSize
             val top = startY + row * cellSize
-            canvas.drawRect(left, top, left + cellSize, top + cellSize, paint)
+            canvas.drawRect(left, top, left + cellSize, top + cellSize, if ((row + col) % 2 == 0) blackPaint else whitePaint)
         }
     }
     canvas.restore()
     return bitmap
 }
 
-/**
- * Generates strictly increasing (lineProgress, colorArgb) stops along the route
- * so Mapbox lineGradient renders a smooth Green -> Yellow -> Orange -> Red ramp.
- */
+private fun createTopSpeedBadgeBitmap(sizePx: Int): Bitmap {
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val r = sizePx / 2f
+
+    canvas.drawCircle(r, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+    canvas.drawCircle(r, r, r * 0.86f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF5722.toInt() })
+
+    val bolt = Path().apply {
+        moveTo(sizePx * 0.56f, sizePx * 0.20f)
+        lineTo(sizePx * 0.31f, sizePx * 0.54f)
+        lineTo(sizePx * 0.49f, sizePx * 0.54f)
+        lineTo(sizePx * 0.44f, sizePx * 0.80f)
+        lineTo(sizePx * 0.69f, sizePx * 0.46f)
+        lineTo(sizePx * 0.51f, sizePx * 0.46f)
+        close()
+    }
+    canvas.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+    return bitmap
+}
+
+private fun createPeakElevationBadgeBitmap(sizePx: Int): Bitmap {
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+    val r = sizePx / 2f
+
+    canvas.drawCircle(r, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+    canvas.drawCircle(r, r, r * 0.86f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF00C853.toInt() })
+
+    val mountain = Path().apply {
+        moveTo(sizePx * 0.50f, sizePx * 0.26f)
+        lineTo(sizePx * 0.75f, sizePx * 0.68f)
+        lineTo(sizePx * 0.25f, sizePx * 0.68f)
+        close()
+    }
+    canvas.drawPath(mountain, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE })
+    return bitmap
+}
+
 private fun buildGradientStops(
     points: List<EnrichedTrackPoint>,
     speedRange: SpeedRange
