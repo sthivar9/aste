@@ -1,25 +1,27 @@
 package com.example.aste.data.repository
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.location.Location
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
-import android.widget.Toast
 import com.example.aste.data.db.AppDatabase
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
+import com.example.aste.utils.TripStatsCalculator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +37,8 @@ private const val KEY_PENDING_SESSION = "pending_session_id"
 
 // Flush accumulated track points to DB every N points to prevent OOM on long trips.
 private const val TRACK_POINT_FLUSH_THRESHOLD = 100
+// Cap in-memory live polyline points to keep Mapbox GeoJSON updates snappy on long trips.
+private const val MAX_LIVE_ROUTE_POINTS = 500
 
 object LocationRepository {
 
@@ -44,37 +48,84 @@ object LocationRepository {
     private val _sessions = MutableStateFlow<List<RideSessionEntity>>(emptyList())
     val sessions: StateFlow<List<RideSessionEntity>> = _sessions.asStateFlow()
 
-    private var database: AppDatabase? = null
-    private var appContext: Context? = null
+    @Volatile private var database: AppDatabase? = null
+    @Volatile private var appContext: Context? = null
+    @Volatile private var prefs: SharedPreferences? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Mutex guards startRecording / stopRecordingAndSave only.
-    // updateLocation accumulation uses @Volatile fields + a separate lock just for the list.
     private val recordingMutex = Mutex()
-    private val trackPointLock = Any()
+    private val flushMutex = Mutex()
+    private val sessionLock = Any()
 
-    // --- Active session accumulation state ---
-    @Volatile private var isRecording = false
-    @Volatile private var currentSessionId = 0L
-    @Volatile private var transportMode = "Walk"
-    @Volatile private var sessionStartTimeMillis = 0L
-    @Volatile private var lastRecordedLocation: Location? = null
-    @Volatile private var totalDistanceMeters = 0.0
-    @Volatile private var maxSpeedKmH = 0.0
-    @Volatile private var minElevationMeters = Double.MAX_VALUE
-    @Volatile private var maxElevationMeters = -Double.MAX_VALUE
-    @Volatile private var elevationGainMeters = 0.0
+    private var timerJob: Job? = null
+
+    // --- Active session accumulation state (guarded by sessionLock) ---
+    private var isRecording = false
+    private var isPaused = false
+    private var pauseStartMillis = 0L
+    private var pausedDurationMillis = 0L
+    private var currentSessionId = 0L
+    private var transportMode = "Walk"
+    private var sessionStartTimeMillis = 0L
+    private var lastRecordedLocation: Location? = null
+    private var lastValidAltitudeMeters: Double? = null
+    private var totalDistanceMeters = 0.0
+    private var maxSpeedKmH = 0.0
+    private var minElevationMeters = Double.MAX_VALUE
+    private var maxElevationMeters = -Double.MAX_VALUE
+    private var elevationGainMeters = 0.0
     private val pendingTrackPoints = mutableListOf<TrackPointEntity>()
+    private val liveRouteBuffer = mutableListOf<Pair<Double, Double>>()
+
+    private data class SessionSnapshot(
+        val sessionId: Long,
+        val transportMode: String,
+        val startTimeMillis: Long,
+        val activeDurationSeconds: Long,
+        val totalDistanceMeters: Double,
+        val maxSpeedKmH: Double,
+        val minElevationMeters: Double,
+        val maxElevationMeters: Double,
+        val elevationGainMeters: Double
+    )
 
     // ---------------------------------------------------------------------------------
 
+    /**
+     * Pure helper computing active (non-paused) elapsed seconds for a recording session.
+     */
+    fun computeActiveElapsedSeconds(
+        nowMillis: Long,
+        startTimeMillis: Long,
+        pausedDurationMillis: Long,
+        isPaused: Boolean,
+        pauseStartMillis: Long
+    ): Long {
+        val currentPause = if (isPaused && pauseStartMillis > 0L) {
+            (nowMillis - pauseStartMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val activeMillis = (nowMillis - startTimeMillis - pausedDurationMillis - currentPause)
+            .coerceAtLeast(0L)
+        return activeMillis / 1000L
+    }
+
     private fun db(): AppDatabase? = database
 
-    fun initCache(context: Context) {
-        appContext = context.applicationContext
-        database = AppDatabase.getInstance(context)
+    private fun getPrefs(context: Context? = null): SharedPreferences? {
+        prefs?.let { return it }
+        val ctx = context?.applicationContext ?: appContext ?: return null
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { prefs = it }
+    }
 
-        // Subscribe to live Room changes so the sessions StateFlow always reflects DB state.
+    fun initCache(context: Context) {
+        val applicationContext = context.applicationContext
+        appContext = applicationContext
+        database = AppDatabase.getInstance(applicationContext)
+        val sharedPrefs = applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = sharedPrefs
+
         scope.launch {
             try {
                 database!!.rideSessionDao().getAllSessions().collect { list ->
@@ -85,115 +136,97 @@ object LocationRepository {
             }
         }
 
-        // Restore last known position from SharedPreferences (Double bits — full precision).
         try {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            if (prefs.contains(KEY_LAT) && prefs.contains(KEY_LNG)) {
-                val lat = Double.fromBits(prefs.getLong(KEY_LAT, 0L))
-                val lng = Double.fromBits(prefs.getLong(KEY_LNG, 0L))
-                val alt = if (prefs.contains(KEY_ALT))
-                    Double.fromBits(prefs.getLong(KEY_ALT, 0L)) else null
+            if (sharedPrefs.contains(KEY_LAT) && sharedPrefs.contains(KEY_LNG)) {
+                val lat = Double.fromBits(sharedPrefs.getLong(KEY_LAT, 0L))
+                val lng = Double.fromBits(sharedPrefs.getLong(KEY_LNG, 0L))
+                val alt = if (sharedPrefs.contains(KEY_ALT)) {
+                    Double.fromBits(sharedPrefs.getLong(KEY_ALT, 0L))
+                } else {
+                    null
+                }
 
                 val cachedLocation = Location("cached_provider").apply {
                     latitude = lat
                     longitude = lng
-                    if (alt != null) altitude = alt
+                    if (alt != null && alt != 0.0) altitude = alt
                 }
-                _uiState.update { it.copy(
-                    currentLocation = cachedLocation,
-                    altitudeMeters = if (alt != null && alt != 0.0) alt else null
-                )}
+                _uiState.update {
+                    it.copy(
+                        currentLocation = cachedLocation,
+                        altitudeMeters = if (alt != null && alt != 0.0) alt else null
+                    )
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to restore cached location", e)
         }
 
-        // Crash recovery: if a session was started but never finished, mark it as incomplete.
-        recoverPendingSession(context)
+        recoverPendingSession(sharedPrefs)
     }
 
     // ----------------------------- Crash recovery ------------------------------------
 
-    private fun recoverPendingSession(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val pendingId = prefs.getLong(KEY_PENDING_SESSION, -1L)
+    private fun recoverPendingSession(sharedPrefs: SharedPreferences) {
+        val pendingId = sharedPrefs.getLong(KEY_PENDING_SESSION, -1L)
         if (pendingId == -1L) return
 
-        // A session was started but stopRecordingAndSave was never called (crash/kill).
-        // Finalise it with whatever track points were already flushed to DB.
         scope.launch {
+            var shouldClearPending = false
             try {
                 val dao = db()?.rideSessionDao() ?: return@launch
-                val session = dao.getSessionById(pendingId) ?: return@launch
+                val session = dao.getSessionById(pendingId)
+                if (session == null) {
+                    shouldClearPending = true
+                    return@launch
+                }
+
                 val points = dao.getTrackPointsForSession(pendingId)
-
                 if (points.size >= 2) {
-                    // Compute stats from the saved points
-                    var dist = 0.0
-                    var maxSpd = 0.0
-                    var minAlt = Double.MAX_VALUE
-                    var maxAlt = -Double.MAX_VALUE
-                    var elevGain = 0.0
-                    for (i in 1 until points.size) {
-                        val prev = points[i - 1]
-                        val curr = points[i]
-                        val loc1 = Location("").apply { latitude = prev.latitude; longitude = prev.longitude }
-                        val loc2 = Location("").apply { latitude = curr.latitude; longitude = curr.longitude }
-                        dist += loc1.distanceTo(loc2).toDouble()
-                        if (curr.speedKmH > maxSpd) maxSpd = curr.speedKmH
-                        if (curr.altitudeMeters < minAlt) minAlt = curr.altitudeMeters
-                        if (curr.altitudeMeters > maxAlt) maxAlt = curr.altitudeMeters
-                        if (curr.altitudeMeters > prev.altitudeMeters)
-                            elevGain += curr.altitudeMeters - prev.altitudeMeters
-                    }
-                    val durationSec = (session.endTimeMillis - session.startTimeMillis) / 1000L
-                    val avgSpd = if (durationSec > 0) (dist / 1000.0) / (durationSec / 3600.0) else maxSpd
-
-                    val recovered = session.copy(
-                        endTimeMillis = points.last().timestampMillis,
-                        durationSeconds = durationSec.coerceAtLeast(1L),
-                        distanceMeters = dist,
-                        avgSpeedKmH = avgSpd,
-                        maxSpeedKmH = maxSpd,
-                        minElevationMeters = if (minAlt != Double.MAX_VALUE) minAlt else 0.0,
-                        maxElevationMeters = if (maxAlt != -Double.MAX_VALUE) maxAlt else 0.0,
-                        elevationGainMeters = elevGain
+                    val stats = TripStatsCalculator.computeStatsFromPoints(
+                        points = points,
+                        startTimeMillis = session.startTimeMillis
                     )
-                    // Update the row in-place with computed stats
+                    val recovered = session.copy(
+                        endTimeMillis = stats.endTimeMillis,
+                        durationSeconds = stats.durationSeconds,
+                        distanceMeters = stats.distanceMeters,
+                        avgSpeedKmH = stats.avgSpeedKmH,
+                        maxSpeedKmH = stats.maxSpeedKmH,
+                        minElevationMeters = stats.minElevationMeters,
+                        maxElevationMeters = stats.maxElevationMeters,
+                        elevationGainMeters = stats.elevationGainMeters
+                    )
                     dao.updateSession(recovered)
-                    Log.i(TAG, "Recovered incomplete session $pendingId with ${points.size} points")
+                    shouldClearPending = true
+                    Log.i(
+                        TAG,
+                        "Recovered incomplete session $pendingId with ${points.size} points (${stats.durationSeconds}s)"
+                    )
                 } else {
-                    // Not enough points — discard the orphan session
                     dao.deleteSession(pendingId)
                     dao.deleteTrackPointsForSession(pendingId)
+                    shouldClearPending = true
                     Log.w(TAG, "Discarded incomplete session $pendingId (insufficient points)")
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Crash recovery failed", e)
             } finally {
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().remove(KEY_PENDING_SESSION).apply()
+                if (shouldClearPending) {
+                    sharedPrefs.edit().remove(KEY_PENDING_SESSION).apply()
+                }
             }
         }
     }
 
     // ----------------------------- Session queries -----------------------------------
 
-    fun getAllSessions(context: Context): Flow<List<RideSessionEntity>> {
-        return try {
-            AppDatabase.getInstance(context).rideSessionDao().getAllSessions()
-        } catch (e: Exception) {
-            Log.e(TAG, "getAllSessions failed", e)
-            emptyFlow()
-        }
-    }
-
     suspend fun getSessionDetails(
         context: Context,
         sessionId: Long
     ): Pair<RideSessionEntity?, List<TrackPointEntity>> {
         return try {
-            val dao = AppDatabase.getInstance(context).rideSessionDao()
+            val dao = db()?.rideSessionDao() ?: AppDatabase.getInstance(context).rideSessionDao()
             Pair(dao.getSessionById(sessionId), dao.getTrackPointsForSession(sessionId))
         } catch (e: Exception) {
             Log.e(TAG, "getSessionDetails failed for $sessionId", e)
@@ -204,9 +237,8 @@ object LocationRepository {
     fun deleteTrip(context: Context, sessionId: Long) {
         scope.launch {
             try {
-                val dao = AppDatabase.getInstance(context).rideSessionDao()
-                dao.deleteTrackPointsForSession(sessionId)
-                dao.deleteSession(sessionId)
+                val dao = db()?.rideSessionDao() ?: AppDatabase.getInstance(context).rideSessionDao()
+                dao.deleteSessionWithPoints(sessionId)
                 _sessions.value = dao.getAllSessionsList()
             } catch (e: Exception) {
                 Log.e(TAG, "deleteTrip failed for $sessionId", e)
@@ -219,7 +251,8 @@ object LocationRepository {
     fun startRecording(mode: String = "Walk") {
         scope.launch {
             recordingMutex.withLock {
-                if (isRecording) return@withLock
+                val alreadyRecording = synchronized(sessionLock) { isRecording }
+                if (alreadyRecording) return@withLock
 
                 val dao = db()?.rideSessionDao() ?: run {
                     Log.e(TAG, "startRecording: DB not initialised")
@@ -227,13 +260,10 @@ object LocationRepository {
                 }
 
                 val nowMillis = System.currentTimeMillis()
-
-                // Write an in-progress session row immediately so we have a real sessionId
-                // for all track-point flushes during recording, and for crash recovery.
                 val stub = RideSessionEntity(
                     transportMode = mode,
                     startTimeMillis = nowMillis,
-                    endTimeMillis = nowMillis,       // updated on stop
+                    endTimeMillis = nowMillis,
                     durationSeconds = 0L,
                     distanceMeters = 0.0,
                     avgSpeedKmH = 0.0,
@@ -250,65 +280,125 @@ object LocationRepository {
                     return@withLock
                 }
 
-                // Mark as pending so crash recovery can find it
-                appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    ?.edit()?.putLong(KEY_PENDING_SESSION, sessionId)?.apply()
+                getPrefs()?.edit()?.putLong(KEY_PENDING_SESSION, sessionId)?.apply()
 
-                // Reset all accumulation state
-                isRecording = true
-                currentSessionId = sessionId
-                transportMode = mode
-                sessionStartTimeMillis = nowMillis
-                lastRecordedLocation = _uiState.value.currentLocation
-                totalDistanceMeters = 0.0
-                maxSpeedKmH = 0.0
-                minElevationMeters = Double.MAX_VALUE
-                maxElevationMeters = -Double.MAX_VALUE
-                elevationGainMeters = 0.0
-                synchronized(trackPointLock) { pendingTrackPoints.clear() }
-                _uiState.value.currentLocation?.let { loc ->
-                    val alt = if (loc.hasAltitude() && loc.altitude != 0.0) loc.altitude else 0.0
-                    val spd = if (loc.hasSpeed() && loc.speed > 0f) loc.speed * 3.6 else 0.0
-                    synchronized(trackPointLock) {
-                        pendingTrackPoints.add(TrackPointEntity(
-                            sessionId = sessionId,
-                            timestampMillis = nowMillis,
-                            latitude = loc.latitude,
-                            longitude = loc.longitude,
-                            altitudeMeters = alt,
-                            speedKmH = spd
-                        ))
-                    }
+                synchronized(sessionLock) {
+                    isRecording = true
+                    isPaused = false
+                    pauseStartMillis = 0L
+                    pausedDurationMillis = 0L
+                    currentSessionId = sessionId
+                    transportMode = mode
+                    sessionStartTimeMillis = nowMillis
+                    lastRecordedLocation = null
+                    lastValidAltitudeMeters = null
+                    totalDistanceMeters = 0.0
+                    maxSpeedKmH = 0.0
+                    minElevationMeters = Double.MAX_VALUE
+                    maxElevationMeters = -Double.MAX_VALUE
+                    elevationGainMeters = 0.0
+                    pendingTrackPoints.clear()
+                    liveRouteBuffer.clear()
                 }
 
-                _uiState.update { it.copy(
-                    isRecordingSession = true,
-                    recordingDistanceMeters = 0.0,
-                    recordingDurationSeconds = 0L
-                )}
+                _uiState.update {
+                    it.copy(
+                        isRecordingSession = true,
+                        isPaused = false,
+                        recordingTransportMode = mode,
+                        recordingDistanceMeters = 0.0,
+                        recordingDurationSeconds = 0L,
+                        liveRoutePoints = emptyList()
+                    )
+                }
+
+                startTimerTicker(nowMillis)
+            }
+        }
+    }
+
+    fun pauseRecording() {
+        val now = System.currentTimeMillis()
+        val changed = synchronized(sessionLock) {
+            if (!isRecording || isPaused) return@synchronized false
+            isPaused = true
+            pauseStartMillis = now
+            true
+        }
+        if (changed) {
+            _uiState.update { it.copy(isPaused = true) }
+        }
+    }
+
+    fun resumeRecording() {
+        val now = System.currentTimeMillis()
+        val changed = synchronized(sessionLock) {
+            if (!isRecording || !isPaused) return@synchronized false
+            if (pauseStartMillis > 0L) {
+                pausedDurationMillis += (now - pauseStartMillis).coerceAtLeast(0L)
+            }
+            pauseStartMillis = 0L
+            isPaused = false
+            // Reset baselines so distance/elevation jumped during pause are NOT added.
+            lastRecordedLocation = null
+            lastValidAltitudeMeters = null
+            true
+        }
+        if (changed) {
+            _uiState.update { it.copy(isPaused = false) }
+        }
+    }
+
+    private fun startTimerTicker(startTimeMillis: Long) {
+        timerJob?.cancel()
+        timerJob = scope.launch {
+            while (isActive) {
+                delay(1000L)
+                val elapsed = synchronized(sessionLock) {
+                    if (!isRecording || sessionStartTimeMillis != startTimeMillis) return@synchronized null
+                    if (isPaused) return@synchronized -1L
+                    computeActiveElapsedSeconds(
+                        nowMillis = System.currentTimeMillis(),
+                        startTimeMillis = sessionStartTimeMillis,
+                        pausedDurationMillis = pausedDurationMillis,
+                        isPaused = isPaused,
+                        pauseStartMillis = pauseStartMillis
+                    )
+                } ?: break
+
+                if (elapsed >= 0L) {
+                    _uiState.update { it.copy(recordingDurationSeconds = elapsed) }
+                }
             }
         }
     }
 
     fun updateLocation(location: Location, context: Context? = null) {
-        context?.let { appContext = it.applicationContext }
+        context?.let {
+            val ctx = it.applicationContext
+            appContext = ctx
+            if (prefs == null) {
+                prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }
+        }
 
         val validAlt = if (location.hasAltitude() && location.altitude != 0.0) location.altitude else null
         val speedKmH = if (location.hasSpeed() && location.speed > 0f) location.speed * 3.6 else 0.0
+        val accuracy = if (location.hasAccuracy()) location.accuracy else null
 
-        // Update live UI state immediately — StateFlow.update is thread-safe
-        _uiState.update { it.copy(
-            currentLocation = location,
-            altitudeMeters = validAlt ?: it.altitudeMeters,
-            speedKmH = speedKmH.toInt(),
-            isGpsAvailable = true
-        )}
+        _uiState.update {
+            it.copy(
+                currentLocation = location,
+                altitudeMeters = validAlt ?: it.altitudeMeters,
+                speedKmH = speedKmH.toInt(),
+                gpsAccuracyMeters = accuracy,
+                isGpsAvailable = true
+            )
+        }
 
-        // Cache to SharedPreferences using full Double precision
-        val ctx = context?.applicationContext ?: appContext
-        ctx?.let {
+        getPrefs(context)?.let { sharedPrefs ->
             try {
-                it.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+                sharedPrefs.edit().apply {
                     putLong(KEY_LAT, location.latitude.toBits())
                     putLong(KEY_LNG, location.longitude.toBits())
                     if (validAlt != null) putLong(KEY_ALT, validAlt.toBits())
@@ -319,136 +409,209 @@ object LocationRepository {
             }
         }
 
-        // Accumulate session data — volatile reads/writes for scalars, synchronized for the list
-        if (!isRecording) return
+        val isAccurate = accuracy == null || accuracy <= TripStatsCalculator.MAX_ACCURACY_METERS
+        if (!isAccurate) return
 
         val nowMillis = System.currentTimeMillis()
-        val elapsedSec = (nowMillis - sessionStartTimeMillis) / 1000L
-
-        lastRecordedLocation?.let { prev ->
-            totalDistanceMeters += prev.distanceTo(location).toDouble()
-            if (validAlt != null && prev.hasAltitude() && validAlt > prev.altitude) {
-                elevationGainMeters += validAlt - prev.altitude
-            }
-        }
-        if (speedKmH > maxSpeedKmH) maxSpeedKmH = speedKmH
-        if (validAlt != null) {
-            if (validAlt < minElevationMeters) minElevationMeters = validAlt
-            if (validAlt > maxElevationMeters) maxElevationMeters = validAlt
-        }
-        lastRecordedLocation = location
-
-        val newPoint = TrackPointEntity(
-            sessionId = currentSessionId,
-            timestampMillis = nowMillis,
-            latitude = location.latitude,
-            longitude = location.longitude,
-            altitudeMeters = validAlt ?: 0.0,
-            speedKmH = speedKmH
-        )
-
         var shouldFlush = false
-        synchronized(trackPointLock) {
-            pendingTrackPoints.add(newPoint)
-            if (pendingTrackPoints.size >= TRACK_POINT_FLUSH_THRESHOLD) shouldFlush = true
+        var updatedDistance: Double? = null
+        var updatedElapsed: Long? = null
+        var updatedLivePoints: List<Pair<Double, Double>>? = null
+
+        synchronized(sessionLock) {
+            if (!isRecording || isPaused) return
+
+            val prev = lastRecordedLocation
+            if (prev == null) {
+                lastRecordedLocation = location
+                appendLivePoint(location.latitude, location.longitude)
+            } else {
+                val deltaDist = TripStatsCalculator.haversineDistanceMeters(
+                    prev.latitude, prev.longitude,
+                    location.latitude, location.longitude
+                )
+                if (deltaDist >= TripStatsCalculator.MIN_DISTANCE_DELTA_METERS) {
+                    totalDistanceMeters += deltaDist
+                    lastRecordedLocation = location
+                    appendLivePoint(location.latitude, location.longitude)
+                }
+            }
+
+            if (speedKmH > maxSpeedKmH) maxSpeedKmH = speedKmH
+
+            if (validAlt != null) {
+                if (validAlt < minElevationMeters) minElevationMeters = validAlt
+                if (validAlt > maxElevationMeters) maxElevationMeters = validAlt
+
+                val baseline = lastValidAltitudeMeters
+                if (baseline == null || validAlt < baseline) {
+                    lastValidAltitudeMeters = validAlt
+                } else if (validAlt - baseline >= TripStatsCalculator.MIN_ELEVATION_GAIN_METERS) {
+                    elevationGainMeters += validAlt - baseline
+                    lastValidAltitudeMeters = validAlt
+                }
+            }
+
+            pendingTrackPoints.add(
+                TrackPointEntity(
+                    sessionId = currentSessionId,
+                    timestampMillis = nowMillis,
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    altitudeMeters = validAlt ?: 0.0,
+                    speedKmH = speedKmH
+                )
+            )
+            if (pendingTrackPoints.size >= TRACK_POINT_FLUSH_THRESHOLD) {
+                shouldFlush = true
+            }
+
+            updatedDistance = totalDistanceMeters
+            updatedElapsed = computeActiveElapsedSeconds(
+                nowMillis = nowMillis,
+                startTimeMillis = sessionStartTimeMillis,
+                pausedDurationMillis = pausedDurationMillis,
+                isPaused = false,
+                pauseStartMillis = 0L
+            )
+            updatedLivePoints = liveRouteBuffer.toList()
         }
 
         if (shouldFlush) {
             scope.launch { flushTrackPoints() }
         }
 
-        _uiState.update { it.copy(
-            recordingDistanceMeters = totalDistanceMeters,
-            recordingDurationSeconds = elapsedSec
-        )}
+        if (updatedDistance != null && updatedElapsed != null) {
+            _uiState.update {
+                it.copy(
+                    recordingDistanceMeters = updatedDistance!!,
+                    recordingDurationSeconds = updatedElapsed!!,
+                    liveRoutePoints = updatedLivePoints ?: it.liveRoutePoints
+                )
+            }
+        }
     }
 
-    // Safe to call from any thread — uses trackPointLock for the list
+    private fun appendLivePoint(lat: Double, lng: Double) {
+        liveRouteBuffer.add(lat to lng)
+        if (liveRouteBuffer.size > MAX_LIVE_ROUTE_POINTS) {
+            val last = liveRouteBuffer.last()
+            val thinned = liveRouteBuffer.filterIndexed { index, _ -> index % 2 == 0 }.toMutableList()
+            if (thinned.lastOrNull() != last) thinned.add(last)
+            liveRouteBuffer.clear()
+            liveRouteBuffer.addAll(thinned)
+        }
+    }
+
     private suspend fun flushTrackPoints() {
-        val batch = synchronized(trackPointLock) {
-            if (pendingTrackPoints.isEmpty()) return
-            val b = pendingTrackPoints.toList()
-            pendingTrackPoints.clear()
-            b
-        }
-        try {
-            db()?.rideSessionDao()?.insertTrackPoints(batch)
-        } catch (e: Exception) {
-            Log.e(TAG, "flushTrackPoints failed", e)
-            synchronized(trackPointLock) { pendingTrackPoints.addAll(0, batch) }
+        flushMutex.withLock {
+            val batch = synchronized(sessionLock) {
+                if (pendingTrackPoints.isEmpty()) return@withLock
+                pendingTrackPoints.toList().also { pendingTrackPoints.clear() }
+            }
+            try {
+                db()?.rideSessionDao()?.insertTrackPoints(batch)
+            } catch (e: Exception) {
+                Log.e(TAG, "flushTrackPoints failed", e)
+                synchronized(sessionLock) { pendingTrackPoints.addAll(0, batch) }
+            }
         }
     }
 
-    fun stopRecordingAndSave(context: Context? = null, onSaved: (() -> Unit)? = null) {
+    fun stopRecordingAndSave(context: Context? = null, onSaved: ((Long) -> Unit)? = null) {
         scope.launch {
+            val endMillis = System.currentTimeMillis()
             recordingMutex.withLock {
-                if (!isRecording) return@withLock
-                isRecording = false
+                val snapshot = synchronized(sessionLock) {
+                    if (!isRecording) return@withLock
+                    val activeDuration = computeActiveElapsedSeconds(
+                        nowMillis = endMillis,
+                        startTimeMillis = sessionStartTimeMillis,
+                        pausedDurationMillis = pausedDurationMillis,
+                        isPaused = isPaused,
+                        pauseStartMillis = pauseStartMillis
+                    )
+                    isRecording = false
+                    isPaused = false
+                    pauseStartMillis = 0L
+                    pausedDurationMillis = 0L
+                    liveRouteBuffer.clear()
+                    SessionSnapshot(
+                        sessionId = currentSessionId,
+                        transportMode = transportMode,
+                        startTimeMillis = sessionStartTimeMillis,
+                        activeDurationSeconds = activeDuration,
+                        totalDistanceMeters = totalDistanceMeters,
+                        maxSpeedKmH = maxSpeedKmH,
+                        minElevationMeters = minElevationMeters,
+                        maxElevationMeters = maxElevationMeters,
+                        elevationGainMeters = elevationGainMeters
+                    )
+                }
+
+                timerJob?.cancel()
+                timerJob = null
 
                 val dao = db()?.rideSessionDao() ?: run {
                     Log.e(TAG, "stopRecordingAndSave: DB not initialised — trip data lost!")
                     return@withLock
                 }
 
-                val endMillis = System.currentTimeMillis()
-                val durationSec = (endMillis - sessionStartTimeMillis) / 1000L
-                val distKm = totalDistanceMeters / 1000.0
-                val durationHrs = durationSec / 3600.0
-                val avgSpeed = if (durationHrs > 0) distKm / durationHrs else maxSpeedKmH
+                val avgSpeed = TripStatsCalculator.computeAverageSpeedKmH(
+                    distanceMeters = snapshot.totalDistanceMeters,
+                    durationSeconds = snapshot.activeDurationSeconds
+                )
 
-                val finalMinElev = if (minElevationMeters != Double.MAX_VALUE) minElevationMeters else 0.0
-                val finalMaxElev = if (maxElevationMeters != -Double.MAX_VALUE) maxElevationMeters else 0.0
+                val finalMinElev = if (snapshot.minElevationMeters != Double.MAX_VALUE) snapshot.minElevationMeters else 0.0
+                val finalMaxElev = if (snapshot.maxElevationMeters != -Double.MAX_VALUE) snapshot.maxElevationMeters else 0.0
 
-                // Flush any remaining unsaved track points
                 flushTrackPoints()
 
                 try {
-                    // Update the stub row in-place with final stats — no delete+reinsert needed
                     val finalSession = RideSessionEntity(
-                        id = currentSessionId,
-                        transportMode = transportMode,
-                        startTimeMillis = sessionStartTimeMillis,
+                        id = snapshot.sessionId,
+                        transportMode = snapshot.transportMode,
+                        startTimeMillis = snapshot.startTimeMillis,
                         endTimeMillis = endMillis,
-                        durationSeconds = durationSec,
-                        distanceMeters = totalDistanceMeters,
+                        durationSeconds = snapshot.activeDurationSeconds,
+                        distanceMeters = snapshot.totalDistanceMeters,
                         avgSpeedKmH = avgSpeed,
-                        maxSpeedKmH = maxSpeedKmH,
+                        maxSpeedKmH = snapshot.maxSpeedKmH,
                         minElevationMeters = finalMinElev,
                         maxElevationMeters = finalMaxElev,
-                        elevationGainMeters = elevationGainMeters,
+                        elevationGainMeters = snapshot.elevationGainMeters,
                         routeGeoJson = ""
                     )
 
                     dao.updateSession(finalSession)
+                    getPrefs(context)?.edit()?.remove(KEY_PENDING_SESSION)?.apply()
+                    _sessions.value = dao.getAllSessionsList()
 
-                    // Clear the crash-recovery marker — session is complete
-                    val ctx = context?.applicationContext ?: appContext
-                    ctx?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        ?.edit()?.remove(KEY_PENDING_SESSION)?.apply()
+                    Log.i(
+                        TAG,
+                        "Session ${snapshot.sessionId} saved: %.2f km, ${snapshot.activeDurationSeconds}s"
+                            .format(snapshot.totalDistanceMeters / 1000.0)
+                    )
 
-                    // Force-refresh the sessions StateFlow immediately
-                    val fresh = dao.getAllSessionsList()
-                    _sessions.value = fresh
-
-                    Log.i(TAG, "Session ${currentSessionId} saved: %.2f km, ${durationSec}s".format(distKm))
-
-                    // Invoke callback on the main thread — Toast requires it
-                    onSaved?.let { cb -> mainHandler.post { cb() } }
-
+                    onSaved?.let { cb -> mainHandler.post { cb(snapshot.sessionId) } }
                 } catch (e: Exception) {
                     Log.e(TAG, "stopRecordingAndSave DB write failed", e)
                 }
             }
 
-            _uiState.update { it.copy(
-                isRecordingSession = false,
-                recordingDistanceMeters = 0.0,
-                recordingDurationSeconds = 0L
-            )}
+            _uiState.update {
+                it.copy(
+                    isRecordingSession = false,
+                    isPaused = false,
+                    recordingDistanceMeters = 0.0,
+                    recordingDurationSeconds = 0L,
+                    liveRoutePoints = emptyList()
+                )
+            }
         }
     }
 
-    fun insertTestTrip(context: Context) {
+    fun insertTestTrip(context: Context, onResult: ((Result<Unit>) -> Unit)? = null) {
         scope.launch {
             try {
                 val dao = db()?.rideSessionDao() ?: AppDatabase.getInstance(context).rideSessionDao()
@@ -477,16 +640,11 @@ object LocationRepository {
                 )
                 dao.insertTrackPoints(testPoints)
 
-                val fresh = dao.getAllSessionsList()
-                _sessions.value = fresh
-                mainHandler.post {
-                    Toast.makeText(context.applicationContext, "Test trip created!", Toast.LENGTH_SHORT).show()
-                }
+                _sessions.value = dao.getAllSessionsList()
+                onResult?.let { cb -> mainHandler.post { cb(Result.success(Unit)) } }
             } catch (e: Exception) {
                 Log.e(TAG, "insertTestTrip failed", e)
-                mainHandler.post {
-                    Toast.makeText(context.applicationContext, "Error: ${e.message}", Toast.LENGTH_LONG).show()
-                }
+                onResult?.let { cb -> mainHandler.post { cb(Result.failure(e)) } }
             }
         }
     }

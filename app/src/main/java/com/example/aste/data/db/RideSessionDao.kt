@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
@@ -38,4 +39,10 @@ interface RideSessionDao {
 
     @Query("DELETE FROM track_points WHERE sessionId = :sessionId")
     suspend fun deleteTrackPointsForSession(sessionId: Long)
+
+    @Transaction
+    suspend fun deleteSessionWithPoints(sessionId: Long) {
+        deleteTrackPointsForSession(sessionId)
+        deleteSession(sessionId)
+    }
 }

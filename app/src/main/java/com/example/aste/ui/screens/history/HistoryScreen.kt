@@ -1,8 +1,7 @@
 package com.example.aste.ui.screens.history
 
 import android.text.format.DateFormat
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,37 +28,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.db.entity.RideSessionEntity
-import com.example.aste.data.db.entity.TrackPointEntity
-import com.example.aste.data.repository.LocationRepository
-import com.example.aste.ui.components.AnalyticsGraph
-import com.example.aste.ui.components.GraphType
-import com.example.aste.ui.components.SpeedGradientRouteCanvas
 import com.example.aste.ui.viewmodel.LocationViewModel
+import com.example.aste.utils.formatDuration
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
     modifier: Modifier = Modifier,
-    viewModel: LocationViewModel = viewModel()
+    viewModel: LocationViewModel = viewModel(),
+    onTripSelected: (RideSessionEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
-
-    // Read from the ViewModel's StateFlow — always live, never null, no DB race condition.
     val sessions by viewModel.sessions.collectAsState()
-
-    var selectedSession by remember { mutableStateOf<RideSessionEntity?>(null) }
-    var selectedTrackPoints by remember { mutableStateOf<List<TrackPointEntity>>(emptyList()) }
-    var isDetailOpen by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<RideSessionEntity?>(null) }
-
-    LaunchedEffect(selectedSession) {
-        selectedSession?.let { session ->
-            val details = LocationRepository.getSessionDetails(context, session.id)
-            selectedTrackPoints = details.second
-        }
-    }
 
     Box(
         modifier = modifier
@@ -71,16 +53,36 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(top = 70.dp, bottom = 100.dp)
         ) {
-            Text(
-                text = "Trips",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
+            // Clean flat top header matching Profile & Trip Analytics
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Trips",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                if (sessions.isNotEmpty()) {
+                    Text(
+                        text = "${sessions.size} total",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.55f)
+                    )
+                }
+            }
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(bottom = 100.dp)
+            ) {
             if (sessions.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -110,7 +112,15 @@ fun HistoryScreen(
                         )
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
-                            onClick = { LocationRepository.insertTestTrip(context) },
+                            onClick = {
+                                viewModel.insertTestTrip { result ->
+                                    result.onSuccess {
+                                        Toast.makeText(context, "Test trip created!", Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(context, "Error: ${err.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2C3044))
                         ) {
                             Text("Create Test Trip", color = Color.White)
@@ -125,18 +135,16 @@ fun HistoryScreen(
                     items(sessions, key = { it.id }) { session ->
                         TripHistoryCard(
                             session = session,
-                            onClick = {
-                                selectedSession = session
-                                isDetailOpen = true
-                            },
+                            onClick = { onTripSelected(session) },
                             onDeleteClick = { deleteCandidate = session }
                         )
                     }
                 }
             }
+            }
         }
 
-        // --- Delete confirmation dialog ---
+        // Delete confirmation dialog
         deleteCandidate?.let { session ->
             AlertDialog(
                 onDismissRequest = { deleteCandidate = null },
@@ -156,13 +164,8 @@ fun HistoryScreen(
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        LocationRepository.deleteTrip(context, session.id)
+                        viewModel.deleteTrip(session.id)
                         deleteCandidate = null
-                        // Close detail sheet if the deleted session was open
-                        if (selectedSession?.id == session.id) {
-                            isDetailOpen = false
-                            selectedSession = null
-                        }
                     }) {
                         Text("Delete", color = Color(0xFFEF5350), fontWeight = FontWeight.Bold)
                     }
@@ -173,138 +176,6 @@ fun HistoryScreen(
                     }
                 }
             )
-        }
-
-        // --- Trip detail analytics sheet ---
-        if (isDetailOpen && selectedSession != null) {
-            ModalBottomSheet(
-                onDismissRequest = { isDetailOpen = false },
-                containerColor = Color(0xFF161824),
-                scrimColor = Color.Black.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            ) {
-                val session = selectedSession!!
-
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${session.transportMode} Trip Analytics",
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = DateFormat.format(
-                                        "MMM dd, yyyy • hh:mm a",
-                                        Date(session.startTimeMillis)
-                                    ).toString(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.6f)
-                                )
-                            }
-                            IconButton(onClick = { deleteCandidate = session }) {
-                                Icon(
-                                    imageVector = Icons.Default.Delete,
-                                    contentDescription = "Delete Trip",
-                                    tint = Color(0xFFEF5350)
-                                )
-                            }
-                        }
-                    }
-
-                    // Speed-gradient route canvas
-                    item { SpeedGradientRouteCanvas(points = selectedTrackPoints) }
-
-                    // Metrics summary
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            MetricBox(
-                                label = "Distance",
-                                value = String.format(Locale.US, "%.2f km", session.distanceMeters / 1000.0),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            MetricBox(
-                                label = "Duration",
-                                value = String.format(Locale.US, "%02d:%02d", session.durationSeconds / 60, session.durationSeconds % 60),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            MetricBox(
-                                label = "Avg Speed",
-                                value = String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // Extra stats row
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            MetricBox(
-                                label = "Max Speed",
-                                value = String.format(Locale.US, "%.1f km/h", session.maxSpeedKmH),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            MetricBox(
-                                label = "Elev. Gain",
-                                value = String.format(Locale.US, "%.0f m", session.elevationGainMeters),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            MetricBox(
-                                label = "Max Alt.",
-                                value = String.format(Locale.US, "%.0f m", session.maxElevationMeters),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    // Speed profile graph
-                    item {
-                        AnalyticsGraph(
-                            title = "Speed Profile",
-                            unitLabel = "km/h",
-                            points = selectedTrackPoints,
-                            graphType = GraphType.SPEED,
-                            lineColor = Color(0xFFFFB74D),
-                            fillGradient = listOf(Color(0xFFFFB74D).copy(alpha = 0.4f), Color.Transparent)
-                        )
-                    }
-
-                    // Elevation profile graph
-                    item {
-                        AnalyticsGraph(
-                            title = "Elevation Profile",
-                            unitLabel = "Meters",
-                            points = selectedTrackPoints,
-                            graphType = GraphType.ELEVATION,
-                            lineColor = Color(0xFF4FC3F7),
-                            fillGradient = listOf(Color(0xFF4FC3F7).copy(alpha = 0.4f), Color.Transparent)
-                        )
-                    }
-
-                    item { Spacer(modifier = Modifier.height(24.dp)) }
-                }
-            }
         }
     }
 }
@@ -318,23 +189,16 @@ fun TripHistoryCard(
     val cardShape = RoundedCornerShape(20.dp)
     val modeIcon = when (session.transportMode) {
         "Bike" -> Icons.AutoMirrored.Filled.DirectionsBike
-        "Car"  -> Icons.Default.DirectionsCar
-        else   -> Icons.AutoMirrored.Filled.DirectionsWalk
+        "Car" -> Icons.Default.DirectionsCar
+        else -> Icons.AutoMirrored.Filled.DirectionsWalk
     }
-
-    var isPressed by remember { mutableStateOf(false) }
-    val cardBg by animateColorAsState(
-        targetValue = if (isPressed) Color(0xFF232638) else Color(0xFF1A1C28),
-        animationSpec = tween(100),
-        label = "cardBg"
-    )
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .shadow(elevation = 6.dp, shape = cardShape, spotColor = Color.Black)
             .clip(cardShape)
-            .background(cardBg)
+            .background(Color(0xFF1A1C28))
             .border(width = 1.dp, color = Color.White.copy(alpha = 0.12f), shape = cardShape)
             .clickable { onClick() }
             .padding(16.dp)
@@ -383,7 +247,7 @@ fun TripHistoryCard(
                     color = Color.White
                 )
                 Text(
-                    text = String.format(Locale.US, "%02d:%02d", session.durationSeconds / 60, session.durationSeconds % 60),
+                    text = formatDuration(session.durationSeconds),
                     fontSize = 12.sp,
                     color = Color.White.copy(alpha = 0.6f)
                 )

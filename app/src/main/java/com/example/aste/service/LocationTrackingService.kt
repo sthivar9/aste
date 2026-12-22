@@ -1,19 +1,28 @@
 package com.example.aste.service
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.HandlerThread
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.aste.MainActivity
+import com.example.aste.R
+import com.example.aste.data.model.TrackingUiState
 import com.example.aste.data.repository.LocationRepository
+import com.example.aste.utils.TripAnalytics
+import com.example.aste.utils.formatDuration
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
@@ -21,13 +30,25 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 class LocationTrackingService : Service() {
 
     private lateinit var fusedLocationClient: FusedLocationProviderClient
+    private lateinit var notificationManager: NotificationManager
 
-    // Dedicated background thread for location callbacks — keeps work off the main thread.
     private val locationHandlerThread = HandlerThread("LocationCallbackThread")
+    private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private var notificationObserverJob: Job? = null
+    private var isTrackingStarted = false
+    private var lastNotificationSignature: String = ""
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -44,67 +65,164 @@ class LocationTrackingService : Service() {
     override fun onCreate() {
         super.onCreate()
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+        notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         locationHandlerThread.start()
         createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val intervalMs = intent?.getLongExtra(EXTRA_INTERVAL_MS, 3000L) ?: 3000L
-        when (intent?.action) {
-            ACTION_START -> startTracking(intervalMs)
-            ACTION_STOP  -> stopTracking()
+        if (intent == null) {
+            Log.w(TAG, "Service restarted with null intent — stopping cleanly")
+            LocationRepository.updateTrackingStatus(false)
+            stopSelf()
+            return START_NOT_STICKY
         }
-        return START_STICKY
+
+        val intervalMs = intent.getLongExtra(EXTRA_INTERVAL_MS, 2000L)
+        when (intent.action) {
+            ACTION_START -> startTracking(intervalMs)
+            ACTION_STOP -> stopTracking()
+            ACTION_PAUSE -> LocationRepository.pauseRecording()
+            ACTION_RESUME -> LocationRepository.resumeRecording()
+            ACTION_STOP_RECORDING -> LocationRepository.stopRecordingAndSave(this)
+            else -> {
+                Log.w(TAG, "Unknown service action: ${intent.action}")
+                if (!isTrackingStarted) stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        return fineGranted || coarseGranted
     }
 
     @SuppressLint("MissingPermission")
     private fun startTracking(intervalMs: Long) {
+        if (!hasLocationPermission()) {
+            Log.e(TAG, "Cannot start location FGS: location permission missing")
+            LocationRepository.updateTrackingStatus(false)
+            stopSelf()
+            return
+        }
+
         try {
-            val notification = createNotification()
+            val initialNotification = buildNotification(LocationRepository.uiState.value)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                startForeground(
+                    NOTIFICATION_ID,
+                    initialNotification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                )
             } else {
-                startForeground(NOTIFICATION_ID, notification)
+                startForeground(NOTIFICATION_ID, initialNotification)
             }
 
             fusedLocationClient.removeLocationUpdates(locationCallback)
 
-            val priority = if (intervalMs >= 30_000L)
+            val priority = if (intervalMs >= 30_000L) {
                 Priority.PRIORITY_BALANCED_POWER_ACCURACY
-            else
+            } else {
                 Priority.PRIORITY_HIGH_ACCURACY
+            }
 
             val locationRequest = LocationRequest.Builder(priority, intervalMs)
                 .setMinUpdateIntervalMillis(intervalMs / 2)
                 .build()
 
-            // Use the background HandlerThread looper — not the main looper
             fusedLocationClient.requestLocationUpdates(
                 locationRequest,
                 locationCallback,
                 locationHandlerThread.looper
             )
 
+            isTrackingStarted = true
             LocationRepository.updateTrackingStatus(true)
+            startObservingStateForNotification()
+        } catch (e: SecurityException) {
+            Log.e(TAG, "SecurityException starting location foreground service", e)
+            failAndStop()
         } catch (e: Exception) {
-            e.printStackTrace()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
+            } else {
+                Log.e(TAG, "Failed to start location tracking", e)
+            }
+            failAndStop()
         }
+    }
+
+    private fun startObservingStateForNotification() {
+        notificationObserverJob?.cancel()
+        lastNotificationSignature = ""
+        notificationObserverJob = serviceScope.launch {
+            LocationRepository.uiState.collectLatest { state ->
+                if (!isTrackingStarted) return@collectLatest
+                val sig = buildSignature(state)
+                if (sig != lastNotificationSignature) {
+                    lastNotificationSignature = sig
+                    try {
+                        notificationManager.notify(NOTIFICATION_ID, buildNotification(state))
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to update notification", e)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildSignature(state: TrackingUiState): String {
+        val altInt = state.altitudeMeters?.toInt() ?: Int.MIN_VALUE
+        val distStep = (state.recordingDistanceMeters / 10.0).toInt()
+        return "${state.isRecordingSession}|${state.isPaused}|${state.recordingTransportMode}|" +
+            "${state.recordingDurationSeconds}|$distStep|${state.speedKmH}|$altInt|${state.isGpsAvailable}"
+    }
+
+    private fun failAndStop() {
+        isTrackingStarted = false
+        notificationObserverJob?.cancel()
+        LocationRepository.updateTrackingStatus(false)
+        stopSelf()
     }
 
     private fun stopTracking() {
         try {
             fusedLocationClient.removeLocationUpdates(locationCallback)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to remove location updates", e)
+        } finally {
+            isTrackingStarted = false
+            notificationObserverJob?.cancel()
             LocationRepository.updateTrackingStatus(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
-        } catch (e: Exception) {
-            e.printStackTrace()
         }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
+        try {
+            if (::fusedLocationClient.isInitialized) {
+                fusedLocationClient.removeLocationUpdates(locationCallback)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error removing updates in onDestroy", e)
+        }
+        isTrackingStarted = false
+        notificationObserverJob?.cancel()
+        serviceScope.cancel()
+        LocationRepository.updateTrackingStatus(false)
         locationHandlerThread.quitSafely()
+        super.onDestroy()
     }
 
     private fun createNotificationChannel() {
@@ -114,35 +232,134 @@ class LocationTrackingService : Service() {
                 "Location Tracking",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Active background location tracking notification"
+                description = "Live GPS speed, time, and distance while tracking"
+                setShowBadge(false)
             }
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
-                .createNotificationChannel(channel)
+            notificationManager.createNotificationChannel(channel)
         }
     }
 
-    private fun createNotification(): Notification {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0,
+    private fun serviceActionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(this, LocationTrackingService::class.java).apply {
+            this.action = action
+        }
+        return PendingIntent.getService(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun buildNotification(state: TrackingUiState): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Location Tracking Active")
-            .setContentText("Monitoring location & GPS in background")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_aste)
+            .setColor(0xFF00E676.toInt())
             .setOngoing(true)
-            .setContentIntent(pendingIntent)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
+            .setContentIntent(openAppIntent)
+
+        val speedKmH = state.speedKmH ?: 0
+        val altPart = if (state.altitudeMeters != null && state.altitudeMeters != 0.0) {
+            "${state.altitudeMeters.toInt()} m"
+        } else {
+            null
+        }
+
+        if (state.isRecordingSession) {
+            val mode = state.recordingTransportMode
+            val durationText = formatDuration(state.recordingDurationSeconds, alwaysShowHours = true)
+            val distText = String.format(Locale.US, "%.2f km", state.recordingDistanceMeters / 1000.0)
+            val speedOrPace = if (mode == "Walk") {
+                TripAnalytics.formatPaceMinPerKm(speedKmH.toDouble())
+            } else {
+                "$speedKmH km/h"
+            }
+
+            val title = if (state.isPaused) {
+                "Paused • $mode • $durationText"
+            } else {
+                "Recording $mode • $durationText"
+            }
+
+            val compactLine = buildList {
+                add(distText)
+                add(speedOrPace)
+                altPart?.let { add(it) }
+            }.joinToString(" • ")
+
+            val expandedText = buildString {
+                append("Distance: $distText   •   Time: $durationText\n")
+                if (mode == "Walk") {
+                    append("Pace: $speedOrPace   •   Speed: $speedKmH km/h")
+                } else {
+                    append("Speed: $speedKmH km/h")
+                }
+                altPart?.let { append("   •   Alt: $it") }
+            }
+
+            builder
+                .setContentTitle(title)
+                .setContentText(compactLine)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(expandedText))
+
+            if (state.isPaused) {
+                builder.addAction(
+                    android.R.drawable.ic_media_play,
+                    "Resume",
+                    serviceActionPendingIntent(ACTION_RESUME, 101)
+                )
+            } else {
+                builder.addAction(
+                    android.R.drawable.ic_media_pause,
+                    "Pause",
+                    serviceActionPendingIntent(ACTION_PAUSE, 102)
+                )
+            }
+            builder.addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                "Stop",
+                serviceActionPendingIntent(ACTION_STOP_RECORDING, 103)
+            )
+        } else {
+            val title = if (state.isGpsAvailable) "GPS Ready" else "Searching GPS…"
+            val content = buildList {
+                if (state.currentLocation != null) {
+                    add("$speedKmH km/h")
+                    altPart?.let { add(it) }
+                } else {
+                    add("Waiting for location fix")
+                }
+            }.joinToString(" • ")
+
+            builder
+                .setContentTitle(title)
+                .setContentText(content)
+        }
+
+        return builder.build()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        const val ACTION_START      = "ACTION_START_TRACKING"
-        const val ACTION_STOP       = "ACTION_STOP_TRACKING"
+        const val ACTION_START = "ACTION_START_TRACKING"
+        const val ACTION_STOP = "ACTION_STOP_TRACKING"
+        const val ACTION_PAUSE = "ACTION_PAUSE_RECORDING"
+        const val ACTION_RESUME = "ACTION_RESUME_RECORDING"
+        const val ACTION_STOP_RECORDING = "ACTION_STOP_RECORDING"
         const val EXTRA_INTERVAL_MS = "EXTRA_INTERVAL_MS"
-        private const val CHANNEL_ID       = "location_tracking_channel"
-        private const val NOTIFICATION_ID  = 1001
+        private const val TAG = "LocationTrackingService"
+        private const val CHANNEL_ID = "location_tracking_channel"
+        private const val NOTIFICATION_ID = 1001
     }
 }

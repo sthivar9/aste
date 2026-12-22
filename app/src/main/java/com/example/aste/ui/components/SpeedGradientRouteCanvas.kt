@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.utils.TripStatsCalculator
 
 @Composable
 fun SpeedGradientRouteCanvas(
@@ -46,20 +47,10 @@ fun SpeedGradientRouteCanvas(
                 )
             }
         } else {
-            val minLat = points.minOf { it.latitude }
-            val maxLat = points.maxOf { it.latitude }
-            val minLng = points.minOf { it.longitude }
-            val maxLng = points.maxOf { it.longitude }
-
-            val latRange = (maxLat - minLat).let { if (it == 0.0) 0.0001 else it }
-            val lngRange = (maxLng - minLng).let { if (it == 0.0) 0.0001 else it }
-
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val width = size.width
                 val height = size.height
                 val padding = 24.dp.toPx()
-
-                val drawWidth = width - (padding * 2)
                 val drawHeight = height - (padding * 2)
 
                 // Grid background lines
@@ -74,19 +65,20 @@ fun SpeedGradientRouteCanvas(
                     )
                 }
 
-                // Project GPS Coordinates (Lng/Lat) to Canvas (X/Y)
-                val canvasPoints = points.map { point ->
-                    val x = padding + (((point.longitude - minLng) / lngRange) * drawWidth).toFloat()
-                    val y = padding + ((1.0 - ((point.latitude - minLat) / latRange)) * drawHeight).toFloat()
-                    Pair(Offset(x, y), point.speedKmH)
-                }
+                // Project GPS Coordinates preserving aspect ratio (with cos(avgLat) correction)
+                val projected = TripStatsCalculator.projectRouteToCanvas(
+                    points = points,
+                    width = width,
+                    height = height,
+                    padding = padding
+                )
 
                 // Draw Speed Gradient Polyline Segments
-                for (i in 0 until canvasPoints.size - 1) {
-                    val p1 = canvasPoints[i]
-                    val p2 = canvasPoints[i + 1]
+                for (i in 0 until projected.size - 1) {
+                    val p1 = projected[i]
+                    val p2 = projected[i + 1]
 
-                    val avgSpeed = (p1.second + p2.second) / 2.0
+                    val avgSpeed = (p1.speedKmH + p2.speedKmH) / 2.0
                     val segmentColor = when {
                         avgSpeed <= 15.0 -> Color(0xFF4CAF50)  // Green: Slow
                         avgSpeed <= 35.0 -> Color(0xFFFFEB3B)  // Yellow: Medium
@@ -95,16 +87,16 @@ fun SpeedGradientRouteCanvas(
 
                     drawLine(
                         color = segmentColor,
-                        start = p1.first,
-                        end = p2.first,
+                        start = Offset(p1.x, p1.y),
+                        end = Offset(p2.x, p2.y),
                         strokeWidth = 4.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
 
                 // Draw Start (Green Dot) & End (Red Dot) Markers
-                val startPos = canvasPoints.first().first
-                val endPos = canvasPoints.last().first
+                val startPos = Offset(projected.first().x, projected.first().y)
+                val endPos = Offset(projected.last().x, projected.last().y)
 
                 drawCircle(color = Color(0xFF4CAF50), radius = 6.dp.toPx(), center = startPos)
                 drawCircle(color = Color.White, radius = 2.dp.toPx(), center = startPos)
@@ -120,8 +112,8 @@ fun SpeedGradientRouteCanvas(
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                LegendItem(color = Color(0xFF4CAF50), label = "Slow (<15 km/h)")
-                LegendItem(color = Color(0xFFFFEB3B), label = "Medium")
+                LegendItem(color = Color(0xFF4CAF50), label = "Slow (≤15 km/h)")
+                LegendItem(color = Color(0xFFFFEB3B), label = "15–35 km/h")
                 LegendItem(color = Color(0xFFF44336), label = "Fast (>35 km/h)")
             }
         }

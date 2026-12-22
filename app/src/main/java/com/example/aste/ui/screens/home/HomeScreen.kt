@@ -2,10 +2,16 @@ package com.example.aste.ui.screens.home
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,35 +19,63 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.aste.data.repository.LocationRepository
-import com.example.aste.ui.components.BitChordGlassBorder
+import com.example.aste.data.model.GpsSignalQuality
+import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.BitChordMenuFrostDark
 import com.example.aste.ui.viewmodel.LocationViewModel
+import com.example.aste.utils.TripAnalytics
+import com.example.aste.utils.formatDuration
+import com.mapbox.android.gestures.MoveGestureDetector
+import com.mapbox.geojson.Feature
+import com.mapbox.geojson.FeatureCollection
+import com.mapbox.geojson.LineString
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.Style
+import com.mapbox.maps.extension.compose.ComposeMapInitOptions
 import com.mapbox.maps.extension.compose.MapEffect
 import com.mapbox.maps.extension.compose.MapboxMap
 import com.mapbox.maps.extension.compose.animation.viewport.rememberMapViewportState
 import com.mapbox.maps.extension.compose.style.MapStyle
+import com.mapbox.maps.extension.style.layers.addLayer
+import com.mapbox.maps.extension.style.layers.generated.lineLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.LineCap
+import com.mapbox.maps.extension.style.layers.properties.generated.LineJoin
+import com.mapbox.maps.extension.style.sources.addSource
+import com.mapbox.maps.extension.style.sources.generated.GeoJsonSource
+import com.mapbox.maps.extension.style.sources.generated.geoJsonSource
+import com.mapbox.maps.extension.style.sources.getSourceAs
 import com.mapbox.maps.plugin.animation.MapAnimationOptions
+import com.mapbox.maps.plugin.gestures.OnMoveListener
+import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.scalebar.scalebar
 import dev.chrisbanes.haze.ExperimentalHazeApi
@@ -49,6 +83,15 @@ import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
+import java.util.Locale
+
+private const val LIVE_ROUTE_SOURCE_ID = "home-live-route-source"
+private const val LIVE_ROUTE_CASING_LAYER_ID = "home-live-route-casing-layer"
+private const val LIVE_ROUTE_LINE_LAYER_ID = "home-live-route-line-layer"
+
+private val AccentGreen = Color(0xFF00E676)
+private val AccentAmber = Color(0xFFFFB74D)
+private val AccentRed = Color(0xFFEF5350)
 
 private data class MapLayerOption(
     val title: String,
@@ -57,10 +100,10 @@ private data class MapLayerOption(
 )
 
 private val availableMapLayers = listOf(
-    MapLayerOption("Dark Mode", Style.DARK, "Sleek BitChord dark vector map"),
-    MapLayerOption("Satellite View", Style.SATELLITE_STREETS, "Photorealistic satellite imagery & labels"),
+    MapLayerOption("Dark Mode", Style.DARK, "Sleek dark vector map"),
+    MapLayerOption("Satellite View", Style.SATELLITE_STREETS, "Satellite imagery & labels"),
     MapLayerOption("Light Mode", Style.LIGHT, "Bright high-contrast street map"),
-    MapLayerOption("Traffic Night", Style.TRAFFIC_NIGHT, "Dark mode with live traffic highlights"),
+    MapLayerOption("Traffic Night", Style.TRAFFIC_NIGHT, "Dark mode with live traffic"),
     MapLayerOption("Standard 3D", Style.STANDARD, "Mapbox 3D vector map with buildings")
 )
 
@@ -71,40 +114,31 @@ fun HomeScreen(
     hazeState: HazeState? = null,
     viewModel: LocationViewModel = viewModel(),
     transportModeIndex: Int = 0,
-    triggerOpenMapLayers: Boolean = false,
-    onMapLayersTriggerHandled: () -> Unit = {}
+    onSelectTransportMode: (Int) -> Unit = {},
+    onOpenPowerSettings: () -> Unit = {},
+    onTripSaved: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current.density
     val uiState by viewModel.uiState.collectAsState()
 
     var currentMapStyle by remember { mutableStateOf(Style.DARK) }
     var isLayersSheetOpen by remember { mutableStateOf(false) }
+    var showStopConfirmDialog by remember { mutableStateOf(false) }
 
-    // External trigger to open Map Layers sheet from top bar menu
-    LaunchedEffect(triggerOpenMapLayers) {
-        if (triggerOpenMapLayers) {
-            isLayersSheetOpen = true
-            onMapLayersTriggerHandled()
-        }
-    }
-
-    // State to track if location permission is granted for puck display
     var isLocationPermissionGranted by remember {
         mutableStateOf(
-            value = (
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 ) == PackageManager.PERMISSION_GRANTED
-            )
         )
     }
 
-    // Initial camera position (uses cached location if available)
     val initialLat = uiState.currentLocation?.latitude ?: 37.7749
     val initialLng = uiState.currentLocation?.longitude ?: -122.4194
     val initialZoom = if (uiState.currentLocation != null) 15.5 else 12.0
@@ -116,7 +150,55 @@ fun HomeScreen(
         }
     }
 
-    // Smoothly fly camera to specified location
+    val mapInitOptions = remember(density) {
+        ComposeMapInitOptions(
+            pixelRatio = density,
+            textureView = true
+        )
+    }
+
+    var isFollowingUser by remember { mutableStateOf(true) }
+    var hasAskedNotificationPermission by remember { mutableStateOf(false) }
+    var showBackgroundLocationRationale by remember { mutableStateOf(false) }
+    var pendingRecordingMode by remember { mutableStateOf<String?>(null) }
+
+    val hasBackgroundLocationPermission = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        pendingRecordingMode?.let { mode ->
+            viewModel.startRecording(mode)
+            pendingRecordingMode = null
+        }
+    }
+
+    fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasAskedNotificationPermission) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                hasAskedNotificationPermission = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     fun animateCameraToLocation(latitude: Double, longitude: Double) {
         mapViewportState.flyTo(
             cameraOptions = CameraOptions.Builder()
@@ -124,19 +206,19 @@ fun HomeScreen(
                 .zoom(15.5)
                 .build(),
             animationOptions = MapAnimationOptions.mapAnimationOptions {
-                duration(1500)
+                duration(1000)
             }
         )
     }
 
-    // React to live location updates from state flow
-    LaunchedEffect(uiState.currentLocation) {
-        uiState.currentLocation?.let { location ->
-            animateCameraToLocation(location.latitude, location.longitude)
+    LaunchedEffect(uiState.currentLocation, isFollowingUser) {
+        if (isFollowingUser) {
+            uiState.currentLocation?.let { location ->
+                animateCameraToLocation(location.latitude, location.longitude)
+            }
         }
     }
 
-    // Permission launcher for Location permissions
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -145,21 +227,28 @@ fun HomeScreen(
 
         if (fineGranted || coarseGranted) {
             isLocationPermissionGranted = true
+            isFollowingUser = true
+            maybeRequestNotificationPermission()
             viewModel.startTrackingService()
         } else {
             Toast.makeText(context, "Location permission denied", Toast.LENGTH_SHORT).show()
         }
     }
 
-    // Auto-start tracking service if permission is already granted
     LaunchedEffect(Unit) {
         if (isLocationPermissionGranted) {
+            maybeRequestNotificationPermission()
             viewModel.startTrackingService()
         }
     }
 
     fun onMyPositionClick() {
         if (isLocationPermissionGranted) {
+            isFollowingUser = true
+            uiState.currentLocation?.let { location ->
+                animateCameraToLocation(location.latitude, location.longitude)
+            }
+            maybeRequestNotificationPermission()
             viewModel.startTrackingService()
         } else {
             locationPermissionLauncher.launch(
@@ -171,40 +260,53 @@ fun HomeScreen(
         }
     }
 
-    // BitChord Dark Frosted Glass Blur Modifier (HazeMaterials)
     val glassModifier = if (hazeState != null) {
         Modifier.hazeEffect(
             state = hazeState,
             style = HazeDefaults.style(
                 backgroundColor = BitChordMenuFrostDark.copy(alpha = 0.80f),
-                blurRadius = 24.dp
+                blurRadius = 22.dp
             )
         ) {
             inputScale = HazeInputScale.Fixed(0.33f)
         }
-    } else Modifier
+    } else {
+        Modifier.background(BitChordMenuFrostDark.copy(alpha = 0.88f))
+    }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        // Mapbox Map Component in Dark Mode (Style.DARK)
+    val modeNames = listOf("Walk", "Bike", "Car")
+    val currentModeName = modeNames.getOrElse(transportModeIndex) { "Walk" }
+    val gpsQuality = classifyGpsQuality(uiState.isGpsAvailable, uiState.gpsAccuracyMeters)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF0F111A))
+    ) {
+        // Mapbox map rendered on TextureView so tab switches never flash white or bleed over overlays
         MapboxMap(
             modifier = Modifier.fillMaxSize(),
+            composeMapInitOptions = mapInitOptions,
             mapViewportState = mapViewportState,
             style = { MapStyle(currentMapStyle) },
             scaleBar = {}
         ) {
-            // Disable default Mapbox ScaleBar plugin on MapView immediately on map instantiation
             MapEffect(Unit) { mapView ->
                 try {
                     mapView.scalebar.enabled = false
-                    mapView.scalebar.updateSettings {
-                        enabled = false
-                    }
+                    mapView.scalebar.updateSettings { enabled = false }
+                    mapView.gestures.addOnMoveListener(object : OnMoveListener {
+                        override fun onMoveBegin(detector: MoveGestureDetector) {
+                            isFollowingUser = false
+                        }
+
+                        override fun onMove(detector: MoveGestureDetector): Boolean = false
+                        override fun onMoveEnd(detector: MoveGestureDetector) {}
+                    })
                 } catch (_: Throwable) {
-                    // Safe guard
                 }
             }
 
-            // Enable Mapbox Location Puck when location permission is granted
             MapEffect(isLocationPermissionGranted, uiState.isPulsingPuckEnabled) { mapView ->
                 try {
                     if (isLocationPermissionGranted) {
@@ -214,226 +316,398 @@ fun HomeScreen(
                         }
                     }
                 } catch (_: Throwable) {
-                    // Safe guard
+                }
+            }
+
+            // Initialize / rebuild live recording trail layers whenever style changes
+            MapEffect(currentMapStyle) { mapView ->
+                mapView.mapboxMap.getStyle { style ->
+                    try {
+                        listOf(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_CASING_LAYER_ID)
+                            .forEach { if (style.styleLayerExists(it)) style.removeStyleLayer(it) }
+                        if (style.styleSourceExists(LIVE_ROUTE_SOURCE_ID)) {
+                            style.removeStyleSource(LIVE_ROUTE_SOURCE_ID)
+                        }
+                        style.addSource(
+                            geoJsonSource(LIVE_ROUTE_SOURCE_ID) {
+                                featureCollection(buildLiveRouteFeatures(uiState.liveRoutePoints))
+                            }
+                        )
+                        style.addLayer(
+                            lineLayer(LIVE_ROUTE_CASING_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
+                                lineColor(0xAA000000.toInt())
+                                lineWidth(8.0)
+                                lineCap(LineCap.ROUND)
+                                lineJoin(LineJoin.ROUND)
+                            }
+                        )
+                        style.addLayer(
+                            lineLayer(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
+                                lineColor(TripAnalytics.COLOR_GREEN)
+                                lineWidth(4.8)
+                                lineCap(LineCap.ROUND)
+                                lineJoin(LineJoin.ROUND)
+                            }
+                        )
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            // Lightweight live trail updates as new points arrive
+            MapEffect(uiState.liveRoutePoints) { mapView ->
+                mapView.mapboxMap.getStyle { style ->
+                    try {
+                        style.getSourceAs<GeoJsonSource>(LIVE_ROUTE_SOURCE_ID)
+                            ?.featureCollection(buildLiveRouteFeatures(uiState.liveRoutePoints))
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
 
-        // Liquid Glass Top Disconnection Status Badges (GPS signal loss & Network Offline)
+        // Subtle top gradient scrim so status-bar icons stay legible over Light & Satellite maps
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(110.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.55f),
+                            Color.Black.copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        // Minimal floating top controls (replaces old "Home" bar & burger menu)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 80.dp, start = 20.dp, end = 20.dp),
+                .statusBarsPadding()
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (!uiState.isGpsAvailable) {
-                LiquidGlassStatusBadge(
-                    message = "GPS Signal Lost • Searching position...",
-                    iconColor = MaterialTheme.colorScheme.error,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                // GPS quality dot pill
+                GpsStatusPill(
+                    quality = gpsQuality,
+                    accuracyMeters = uiState.gpsAccuracyMeters,
                     glassModifier = glassModifier
                 )
+
+                // Direct one-tap mode selector (locked while recording)
+                ModeChipSelector(
+                    selectedIndex = transportModeIndex,
+                    enabled = !uiState.isRecordingSession,
+                    onSelect = onSelectTransportMode,
+                    glassModifier = glassModifier
+                )
+
+                // Quick Map Layers + GPS Settings icon buttons
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FloatingCircleIconButton(
+                        icon = Icons.Default.Layers,
+                        contentDescription = "Map Layers",
+                        onClick = { isLayersSheetOpen = true },
+                        glassModifier = glassModifier
+                    )
+                    FloatingCircleIconButton(
+                        icon = Icons.Default.Tune,
+                        contentDescription = "Tracking & Power Settings",
+                        onClick = onOpenPowerSettings,
+                        glassModifier = glassModifier
+                    )
+                }
             }
-            if (!uiState.isNetworkAvailable) {
+
+            AnimatedVisibility(visible = !uiState.isNetworkAvailable) {
                 LiquidGlassStatusBadge(
-                    message = "Offline Mode • Maps tiles cached locally",
+                    message = "Offline Mode • Cached map tiles",
                     iconColor = Color(0xFFFF9800),
                     glassModifier = glassModifier
                 )
             }
         }
 
-        // Centered Liquid Glass Start/Stop Trip Recording Button (positioned safely at bottom = 110.dp above bottom bar)
-        val modeNames = listOf("Walk", "Bike", "Car")
-        val currentModeName = modeNames.getOrElse(transportModeIndex) { "Walk" }
-
-        val formatSec = uiState.recordingDurationSeconds
-        val timerText = String.format("%02d:%02d:%02d", formatSec / 3600, (formatSec % 3600) / 60, formatSec % 60)
-        val distKm = String.format("%.2f km", uiState.recordingDistanceMeters / 1000.0)
-
-        val recShape = RoundedCornerShape(28.dp)
-        Box(
+        // Anchored bottom stack: Locate FAB sits cleanly 14.dp above either the idle Start CTA or the Recording HUD
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 110.dp)
-                .shadow(elevation = 14.dp, shape = recShape, spotColor = Color.Black)
-                .clip(recShape)
-                .border(
-                    width = 1.2.dp,
-                    color = if (uiState.isRecordingSession) Color(0xFFEF5350) else Color.White.copy(alpha = 0.25f),
-                    shape = recShape
-                )
-                .then(glassModifier)
-                .clickable {
-                    if (uiState.isRecordingSession) {
-                        LocationRepository.stopRecordingAndSave(context) {
-                            Toast.makeText(context, "Trip saved to Trips!", Toast.LENGTH_LONG).show()
-                        }
-                    } else {
-                        if (!isLocationPermissionGranted) {
-                            onMyPositionClick()
-                        } else {
-                            LocationRepository.startRecording(currentModeName)
-                            Toast.makeText(context, "Recording $currentModeName trip...", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                }
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 114.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = if (uiState.isRecordingSession) Icons.Default.Stop else Icons.Default.PlayArrow,
-                    contentDescription = "Record Trip",
-                    tint = if (uiState.isRecordingSession) Color(0xFFEF5350) else Color.White,
-                    modifier = Modifier.size(24.dp)
-                )
-
-                Text(
-                    text = if (uiState.isRecordingSession) "$timerText • $distKm" else "Start $currentModeName Trip",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
-        }
-
-        // FAB Column aligned to BottomEnd positioned above Start Track button (bottom = 175.dp)
-        val altitudeText = if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
-            "${uiState.altitudeMeters!!.toInt()}m"
-        } else {
-            "Alt --"
-        }
-
-        val isSpeedVisible = transportModeIndex == 1 || transportModeIndex == 2 // 1: Bike 🚴, 2: Car 🚗
-        val speedText = "${uiState.speedKmH ?: 0} km/h"
-        val glassBorder = Color.White.copy(alpha = 0.22f)
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 20.dp, bottom = 175.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            // 1. Speed BitChord Dark Glass FAB (only visible when mode is Bike or Car)
-            AnimatedVisibility(visible = isSpeedVisible) {
-                val speedShape = RoundedCornerShape(24.dp)
-                Box(
-                    modifier = Modifier
-                        .shadow(
-                            elevation = 14.dp,
-                            shape = speedShape,
-                            spotColor = Color.Black,
-                            ambientColor = Color.Black
-                        )
-                        .clip(speedShape)
-                        .border(
-                            width = 1.2.dp,
-                            color = glassBorder,
-                            shape = speedShape
-                        )
-                        .then(glassModifier)
-                        .clickable {
-                            val modeLabel = if (transportModeIndex == 1) "Bike" else "Car"
-                            Toast.makeText(context, "$modeLabel Speed: $speedText", Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = speedText,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
-            }
-
-            // 2. Altitude BitChord Dark Glass FAB
-            val altShape = RoundedCornerShape(24.dp)
+            // Right-aligned Follow / Recenter FAB (always aligned consistently above bottom controls)
             Box(
                 modifier = Modifier
-                    .shadow(
-                        elevation = 14.dp,
-                        shape = altShape,
-                        spotColor = Color.Black,
-                        ambientColor = Color.Black
+                    .align(Alignment.End)
+                    .size(48.dp)
+                    .shadow(elevation = 10.dp, shape = CircleShape, spotColor = Color.Black)
+                    .clip(CircleShape)
+                    .background(
+                        if (isFollowingUser) Color(0xFF14241C).copy(alpha = 0.92f)
+                        else BitChordMenuFrostDark.copy(alpha = 0.88f)
                     )
-                    .clip(altShape)
                     .border(
-                        width = 1.2.dp,
-                        color = glassBorder,
-                        shape = altShape
+                        width = if (isFollowingUser) 1.5.dp else 1.dp,
+                        color = if (isFollowingUser) AccentGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                        shape = CircleShape
                     )
-                    .then(glassModifier)
-                    .clickable {
-                        if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
-                            Toast.makeText(context, "Altitude: ${uiState.altitudeMeters!!.toInt()}m", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Waiting for 3D GPS Satellite altitude lock...", Toast.LENGTH_SHORT).show()
-                            onMyPositionClick()
-                        }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = altitudeText,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-            }
-
-            // 3. Location BitChord Dark Glass FAB
-            val locShape = CircleShape
-            Box(
-                modifier = Modifier
-                    .shadow(
-                        elevation = 14.dp,
-                        shape = locShape,
-                        spotColor = Color.Black,
-                        ambientColor = Color.Black
-                    )
-                    .clip(locShape)
-                    .border(
-                        width = 1.2.dp,
-                        color = glassBorder,
-                        shape = locShape
-                    )
-                    .then(glassModifier)
-                    .clickable { onMyPositionClick() }
-                    .padding(16.dp),
+                    .clickable { onMyPositionClick() },
                 contentAlignment = Alignment.Center
             ) {
                 if (uiState.currentLocation == null) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(20.dp),
                         color = Color.White,
-                        strokeWidth = 2.5.dp
+                        strokeWidth = 2.dp
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = "My Location",
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp)
+                        imageVector = Icons.Default.MyLocation,
+                        contentDescription = "Recenter on my location",
+                        tint = if (isFollowingUser) AccentGreen else Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
+
+            // Bottom Recording HUD
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!uiState.isRecordingSession) {
+                    // Idle State: translucent glass Start Tracking CTA + subtle Altitude chip
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+                                    .then(glassModifier)
+                                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = "${uiState.altitudeMeters!!.toInt()} m",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .shadow(elevation = 12.dp, shape = RoundedCornerShape(26.dp), spotColor = Color.Black)
+                                .clip(RoundedCornerShape(26.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(26.dp))
+                                .then(glassModifier)
+                                .clickable {
+                                    if (!isLocationPermissionGranted) {
+                                        onMyPositionClick()
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
+                                        pendingRecordingMode = currentModeName
+                                        showBackgroundLocationRationale = true
+                                    } else {
+                                        viewModel.startRecording(currentModeName)
+                                    }
+                                }
+                                .padding(horizontal = 24.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Start Tracking",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Start Tracking",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                } else {
+                // Active / Paused Recording HUD Card
+                val speedKmH = uiState.speedKmH?.toDouble() ?: 0.0
+                val thirdMetricLabel = if (transportModeIndex == 0) "Pace" else "Speed"
+                val thirdMetricValue = if (transportModeIndex == 0) {
+                    TripAnalytics.formatPaceMinPerKm(speedKmH)
+                } else {
+                    "${uiState.speedKmH ?: 0} km/h"
+                }
+                val altText = if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
+                    "${uiState.altitudeMeters!!.toInt()} m"
+                } else {
+                    "--"
+                }
+
+                val infiniteTransition = rememberInfiniteTransition(label = "recPulse")
+                val pulseAlpha by infiniteTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = 0.25f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 700),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "pulseAlpha"
+                )
+
+                val hudShape = RoundedCornerShape(22.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(elevation = 14.dp, shape = hudShape, spotColor = Color.Black)
+                        .clip(hudShape)
+                        .border(
+                            width = 1.dp,
+                            color = if (uiState.isPaused) AccentAmber.copy(alpha = 0.55f)
+                            else AccentRed.copy(alpha = 0.45f),
+                            shape = hudShape
+                        )
+                        .then(glassModifier)
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Status row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .alpha(if (uiState.isPaused) 1f else pulseAlpha)
+                                    .clip(CircleShape)
+                                    .background(if (uiState.isPaused) AccentAmber else AccentRed)
+                            )
+                            Text(
+                                text = if (uiState.isPaused) "Paused • $currentModeName" else "Recording • $currentModeName",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                        Text(
+                            text = "Alt $altText",
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.62f)
+                        )
+                    }
+
+                    // 3-Stat Live Metrics
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        HudMetric(
+                            label = "Duration",
+                            value = formatDuration(uiState.recordingDurationSeconds, alwaysShowHours = true),
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudMetric(
+                            label = "Distance",
+                            value = String.format(Locale.US, "%.2f km", uiState.recordingDistanceMeters / 1000.0),
+                            modifier = Modifier.weight(1f)
+                        )
+                        HudMetric(
+                            label = thirdMetricLabel,
+                            value = thirdMetricValue,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Pause/Resume + Stop actions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .clickable {
+                                    if (uiState.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
+                                }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (uiState.isPaused) "Resume" else "Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (uiState.isPaused) "Resume" else "Pause",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AccentRed.copy(alpha = 0.90f))
+                                .clickable { showStopConfirmDialog = true }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = "Stop trip",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Stop",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+        }
         }
 
-        // BitChord Liquid Glass Map Layers Bottom Sheet Drawer
+        // Map Layers Bottom Sheet
         if (isLayersSheetOpen) {
             ModalBottomSheet(
                 onDismissRequest = { isLayersSheetOpen = false },
-                containerColor = BitChordMenuFrostDark.copy(alpha = 0.94f),
+                containerColor = BitChordMenuFrostDark.copy(alpha = 0.96f),
                 scrimColor = Color.Black.copy(alpha = 0.65f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
             ) {
@@ -458,15 +732,14 @@ fun HomeScreen(
 
                     availableMapLayers.forEach { layer ->
                         val isSelected = currentMapStyle == layer.styleUri
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (isSelected) Color(0xFF636366) else Color.Transparent)
+                                .background(if (isSelected) Color(0xFF2E3347) else Color.Transparent)
                                 .border(
                                     width = 1.dp,
-                                    color = if (isSelected) Color.White.copy(alpha = 0.3f) else Color.Transparent,
+                                    color = if (isSelected) Color.White.copy(alpha = 0.25f) else Color.Transparent,
                                     shape = RoundedCornerShape(18.dp)
                                 )
                                 .clickable {
@@ -483,31 +756,251 @@ fun HomeScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = layer.description,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.7f)
                                 )
                             }
-
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
                                     contentDescription = "Selected",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = AccentGreen,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                     }
-
                     Spacer(modifier = Modifier.height(24.dp))
                 }
             }
         }
+
+        // Stop Trip confirmation dialog (prevents accidental tap stops)
+        if (showStopConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = { showStopConfirmDialog = false },
+                containerColor = Color(0xFF1A1C28),
+                title = {
+                    Text(
+                        text = "Finish Trip?",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Stop recording this $currentModeName trip and save it to Trips?",
+                        color = Color.White.copy(alpha = 0.75f)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showStopConfirmDialog = false
+                        viewModel.stopRecordingAndSave { savedId ->
+                            onTripSaved(savedId)
+                        }
+                    }) {
+                        Text("Save Trip", color = AccentGreen, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showStopConfirmDialog = false }) {
+                        Text("Keep Going", color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+            )
+        }
+
+        if (showBackgroundLocationRationale) {
+            AlertDialog(
+                onDismissRequest = {
+                    showBackgroundLocationRationale = false
+                    pendingRecordingMode?.let { mode ->
+                        viewModel.startRecording(mode)
+                        pendingRecordingMode = null
+                    }
+                },
+                containerColor = BitChordMenuFrostDark,
+                title = {
+                    Text(
+                        text = "Background Location",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Allow location access all the time so your trip keeps recording accurately when the screen is off or you switch apps.",
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showBackgroundLocationRationale = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        }
+                    }) {
+                        Text("Allow", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showBackgroundLocationRationale = false
+                        pendingRecordingMode?.let { mode ->
+                            viewModel.startRecording(mode)
+                            pendingRecordingMode = null
+                        }
+                    }) {
+                        Text("Not Now", color = Color.White.copy(alpha = 0.7f))
+                    }
+                }
+            )
+        }
+    }
+}
+
+private fun buildLiveRouteFeatures(points: List<Pair<Double, Double>>): FeatureCollection {
+    if (points.size < 2) return FeatureCollection.fromFeatures(emptyList())
+    val geoPoints = points.map { (lat, lng) -> Point.fromLngLat(lng, lat) }
+    return FeatureCollection.fromFeature(Feature.fromGeometry(LineString.fromLngLats(geoPoints)))
+}
+
+@Composable
+private fun GpsStatusPill(
+    quality: GpsSignalQuality,
+    accuracyMeters: Float?,
+    glassModifier: Modifier
+) {
+    val dotColor = when (quality) {
+        GpsSignalQuality.STRONG -> AccentGreen
+        GpsSignalQuality.WEAK -> AccentAmber
+        GpsSignalQuality.LOST -> AccentRed
+    }
+    val label = when {
+        quality == GpsSignalQuality.LOST -> "No GPS"
+        accuracyMeters != null -> "${accuracyMeters.toInt()}m"
+        else -> "GPS"
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+            .then(glassModifier)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White
+        )
+    }
+}
+
+@Composable
+private fun ModeChipSelector(
+    selectedIndex: Int,
+    enabled: Boolean,
+    onSelect: (Int) -> Unit,
+    glassModifier: Modifier
+) {
+    val items = listOf(
+        Icons.AutoMirrored.Filled.DirectionsWalk to "Walk",
+        Icons.AutoMirrored.Filled.DirectionsBike to "Bike",
+        Icons.Default.DirectionsCar to "Car"
+    )
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+            .then(glassModifier)
+            .alpha(if (enabled) 1f else 0.7f)
+            .padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        items.forEachIndexed { index, (icon, label) ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                    .clickable(enabled = enabled) { onSelect(index) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    glassModifier: Modifier
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+            .then(glassModifier)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun HudMetric(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = value,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = Color.White.copy(alpha = 0.55f),
+            maxLines = 1
+        )
     }
 }
 
@@ -534,7 +1027,7 @@ fun LiquidGlassStatusBadge(
                 shape = shape
             )
             .then(glassModifier)
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -544,7 +1037,7 @@ fun LiquidGlassStatusBadge(
                 imageVector = Icons.Default.Warning,
                 contentDescription = null,
                 tint = iconColor,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = message,

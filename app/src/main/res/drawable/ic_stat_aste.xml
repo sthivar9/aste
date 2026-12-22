@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Start circle -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,19a2.5,2.5 0,1 0,0 -5a2.5,2.5 0,1 0,0 5z" />
+    <!-- S-curve route path -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M7.5,16.5 C12,16.5 11,12.5 12,12 C13,11.5 12,7.5 16.5,7.5"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Destination pin -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M18.5,2C16.01,2 14,4.01 14,6.5C14,9.88 18.5,14 18.5,14S23,9.88 23,6.5C23,4.01 20.99,2 18.5,2zM18.5,8.2C17.56,8.2 16.8,7.44 16.8,6.5C16.8,5.56 17.56,4.8 18.5,4.8C19.44,4.8 20.2,5.56 20.2,6.5C20.2,7.44 19.44,8.2 18.5,8.2z" />
+</vector>

@@ -23,10 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.navigation.BottomNavItem
 import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeDefaults
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.materials.HazeMaterials
 
 // BitChord Liquid Glass Color Constants
 val BitChordMenuFrostDark = Color(0xFF1C1C1E)
@@ -41,29 +41,30 @@ fun AppNavigationBar(
     hazeState: HazeState,
     modifier: Modifier = Modifier
 ) {
-    val navShape = RoundedCornerShape(32.dp)
+    val navShape = RoundedCornerShape(percent = 50)
 
     Box(
         modifier = modifier
             .navigationBarsPadding()
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .shadow(elevation = 12.dp, shape = navShape, spotColor = Color.Black)
+            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .shadow(elevation = 10.dp, shape = navShape, spotColor = Color.Black)
             .clip(navShape)
             .border(
                 width = 1.dp,
-                color = BitChordGlassBorder,
+                color = Color.White.copy(alpha = 0.16f),
                 shape = navShape
             )
             .hazeEffect(
                 state = hazeState,
-                style = HazeMaterials.regular(
-                    containerColor = BitChordMenuFrostDark.copy(alpha = 0.78f)
+                style = HazeDefaults.style(
+                    backgroundColor = BitChordMenuFrostDark.copy(alpha = 0.80f),
+                    blurRadius = 22.dp
                 )
             ) {
                 inputScale = HazeInputScale.Fixed(0.33f) // BitChord performance downsampling optimization
             }
-            .padding(horizontal = 6.dp, vertical = 6.dp)
+            .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -74,7 +75,7 @@ fun AppNavigationBar(
                 val isSelected = selectedItem == item
 
                 val pillColor by animateColorAsState(
-                    targetValue = if (isSelected) BitChordSelectedPill else Color.Transparent,
+                    targetValue = if (isSelected) Color.White.copy(alpha = 0.20f) else Color.Transparent,
                     animationSpec = tween(durationMillis = 200),
                     label = "pillColor"
                 )
@@ -85,7 +86,7 @@ fun AppNavigationBar(
                     label = "contentColor"
                 )
 
-                val itemShape = RoundedCornerShape(22.dp)
+                val itemShape = RoundedCornerShape(percent = 50)
                 val interactionSource = remember { MutableInteractionSource() }
 
                 Box(
@@ -97,7 +98,7 @@ fun AppNavigationBar(
                             interactionSource = interactionSource,
                             indication = null
                         ) { onItemSelected(item) }
-                        .padding(vertical = 10.dp),
+                        .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -108,12 +109,13 @@ fun AppNavigationBar(
                             imageVector = item.icon,
                             contentDescription = item.title,
                             tint = contentColor,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = item.title,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             color = contentColor
                         )

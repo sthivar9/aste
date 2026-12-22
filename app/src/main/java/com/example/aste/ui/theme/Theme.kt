@@ -98,7 +98,11 @@ fun AsteTheme(
             val activity = view.context.findActivity()
             activity?.window?.let { window ->
                 try {
-                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
+                    // All screens currently render on dark surfaces regardless of system theme,
+                    // so keep status/navigation bar icons light for legibility.
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = false
+                    controller.isAppearanceLightNavigationBars = false
                 } catch (_: Exception) {
                     // Safe fallback
                 }
