@@ -2,25 +2,53 @@ package com.example.aste.ui.screens
 
 import android.app.Activity
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,7 +56,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.navigation.BottomNavItem
 import com.example.aste.ui.components.AppNavigationBar
-import com.example.aste.ui.components.BitChordMenuFrostDark
+import com.example.aste.ui.components.FloatingChromePalette
+import com.example.aste.ui.components.FloatingGlassMenu
+import com.example.aste.ui.components.FloatingGlassMenuDivider
+import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.screens.history.HistoryScreen
 import com.example.aste.ui.screens.history.TripAnalyticsScreen
 import com.example.aste.ui.screens.home.HomeScreen
@@ -76,90 +107,112 @@ fun MainScreen(
     val hazeState = remember { HazeState() }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var lastAnalyticsSession by remember { mutableStateOf<com.example.aste.data.db.entity.RideSessionEntity?>(null) }
+    LaunchedEffect(selectedAnalyticsSession) {
+        if (selectedAnalyticsSession != null) lastAnalyticsSession = selectedAnalyticsSession
+    }
+    val isShowingAnalytics = selectedAnalyticsSession != null
+
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var analyticsTransformOrigin by remember { mutableStateOf(TransformOrigin.Center) }
+    val updateAnalyticsOrigin: (Offset) -> Unit = { center ->
+        val originX = if (rootSize.width > 0) (center.x / rootSize.width).coerceIn(0f, 1f) else 0.5f
+        val originY = if (rootSize.height > 0) (center.y / rootSize.height).coerceIn(0f, 1f) else 0.5f
+        analyticsTransformOrigin = TransformOrigin(originX, originY)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onGloballyPositioned { rootSize = it.size }
             .background(Color(0xFF0F111A))
     ) {
-        // Standalone full-screen Trip Analytics view (hides bottom nav bar)
-        if (selectedAnalyticsSession != null) {
-            TripAnalyticsScreen(
-                session = selectedAnalyticsSession,
+        // Main tabbed content (kept mounted so Mapbox TextureView never flashes or reloads on return)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF0F111A))
+        ) {
+            // Keep HomeScreen continuously mounted beneath Trips/Profile so the Mapbox
+            // TextureView is never destroyed/recreated (eliminates white flash & keeps camera state).
+            HomeScreen(
+                hazeState = hazeState,
                 viewModel = viewModel,
-                onBack = { selectedAnalyticsSessionId = null },
-                onDeleted = { selectedAnalyticsSessionId = null }
-            )
-        } else {
-            // Content Canvas registered as Haze Source for floating bottom navigation bar
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0F111A))
-                    .hazeSource(state = hazeState)
-            ) {
-                // Keep HomeScreen continuously mounted beneath Trips/Profile so the Mapbox
-                // TextureView is never destroyed/recreated (eliminates white flash & keeps camera state).
-                HomeScreen(
-                    hazeState = hazeState,
-                    viewModel = viewModel,
-                    transportModeIndex = selectedTransportMode,
-                    onSelectTransportMode = { index ->
-                        selectedTransportMode = index
-                    },
-                    onOpenPowerSettings = { isTrackingSettingsOpen = true },
-                    onMapLightModeChanged = { isHomeLightMap = it },
-                    onTripSaved = { savedId ->
-                        scope.launch {
-                            val result = snackbarHostState.showSnackbar(
-                                message = "Trip saved",
-                                actionLabel = "View",
-                                duration = SnackbarDuration.Long
-                            )
-                            if (result == SnackbarResult.ActionPerformed) {
-                                selectedAnalyticsSessionId = savedId
-                            }
+                transportModeIndex = selectedTransportMode,
+                onSelectTransportMode = { index ->
+                    selectedTransportMode = index
+                },
+                onOpenPowerSettings = { isTrackingSettingsOpen = true },
+                onMapLightModeChanged = { isHomeLightMap = it },
+                onTripSaved = { savedId ->
+                    scope.launch {
+                        val result = snackbarHostState.showSnackbar(
+                            message = "Trip saved",
+                            actionLabel = "View",
+                            duration = SnackbarDuration.Long
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            analyticsTransformOrigin = TransformOrigin.Center
+                            selectedAnalyticsSessionId = savedId
                         }
                     }
-                )
+                }
+            )
 
-                // Opaque overlays for Trips and Profile (intercept stray taps so map underneath never pans)
-                if (selectedItem != BottomNavItem.HOME) {
+            // Smooth crossfade transitions for Trips and Profile above HomeScreen.
+            // HOME renders nothing here so the live map underneath reveals smoothly on fade-out.
+            Crossfade(
+                targetState = selectedItem,
+                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+                label = "tabCrossfade"
+            ) { tab ->
+                if (tab != BottomNavItem.HOME) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color(0xFF0F111A))
+                            .hazeSource(state = hazeState)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
                             ) {}
                     ) {
-                        if (selectedItem == BottomNavItem.HISTORY) {
-                            HistoryScreen(
+                        when (tab) {
+                            BottomNavItem.HISTORY -> HistoryScreen(
                                 viewModel = viewModel,
                                 onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
+                                onTripOriginChanged = updateAnalyticsOrigin,
                                 onStartTripClick = { selectedItemName = BottomNavItem.HOME.name }
                             )
-                        }
-
-                        if (selectedItem == BottomNavItem.PROFILE) {
-                            ProfileScreen(
+                            BottomNavItem.PROFILE -> ProfileScreen(
                                 viewModel = viewModel,
                                 onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
+                                onTripOriginChanged = updateAnalyticsOrigin,
                                 onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
                                 onOpenSettings = { isTrackingSettingsOpen = true }
                             )
+                            BottomNavItem.HOME -> {}
                         }
                     }
                 }
             }
+        }
 
-            // Snackbar above bottom navigation bar for post-trip "View Analytics" CTA
+        // Snackbar above bottom navigation bar for post-trip "View Analytics" CTA
+        val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
+        AnimatedVisibility(
+            visible = !isShowingAnalytics,
+            enter = fadeIn(animationSpec = tween(320)),
+            exit = fadeOut(animationSpec = tween(260)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                    )
+                    .padding(bottom = if (isCompactHeight) 66.dp else 86.dp, start = 16.dp, end = 16.dp)
             ) { data ->
                 Snackbar(
                     snackbarData = data,
@@ -169,185 +222,237 @@ fun MainScreen(
                     shape = RoundedCornerShape(16.dp)
                 )
             }
+        }
 
-            // Floating Liquid Glass Bottom Navigation Bar
+        // Floating Liquid Glass Bottom Navigation Bar
+        AnimatedVisibility(
+            visible = !isShowingAnalytics,
+            enter = fadeIn(animationSpec = tween(320)),
+            exit = fadeOut(animationSpec = tween(260)),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
             AppNavigationBar(
                 selectedItem = selectedItem,
                 onItemSelected = { selectedItemName = it.name },
                 hazeState = hazeState,
-                isLightChrome = useLightChrome,
-                modifier = Modifier.align(Alignment.BottomCenter)
+                isLightChrome = useLightChrome
             )
         }
 
-        // Tracking & GPS Power Control Bottom Sheet (opened from Home & Profile)
-        if (isTrackingSettingsOpen) {
-            ModalBottomSheet(
-                onDismissRequest = { isTrackingSettingsOpen = false },
-                containerColor = BitChordMenuFrostDark.copy(alpha = 0.96f),
-                scrimColor = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Text(
-                        text = "Tracking & Power Controls",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
+        // Standalone full-screen Trip Analytics view: Scale + Fade (Shared Axis Z) from tapped tile
+        AnimatedVisibility(
+            visible = isShowingAnalytics,
+            enter = scaleIn(
+                initialScale = 0.80f,
+                transformOrigin = analyticsTransformOrigin,
+                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
+            ) + fadeIn(animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)),
+            exit = scaleOut(
+                targetScale = 0.82f,
+                transformOrigin = analyticsTransformOrigin,
+                animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
+            ) + fadeOut(animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
+        ) {
+            val session = selectedAnalyticsSession ?: lastAnalyticsSession
+            if (session != null) {
+                TripAnalyticsScreen(
+                    session = session,
+                    viewModel = viewModel,
+                    onBack = { selectedAnalyticsSessionId = null },
+                    onDeleted = { selectedAnalyticsSessionId = null }
+                )
+            }
+        }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF767680).copy(alpha = 0.18f))
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Background GPS Service",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = if (uiState.isTracking) "Active • Screen-off GPS enabled" else "Stopped • Tap switch to start",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.65f)
-                            )
-                        }
+        // Floating frosted-glass Tracking & Power menu anchored below top-right button
+        val powerPalette = rememberFloatingChromePalette(isLightChrome = useLightChrome)
+        val accentGreen = Color(0xFF00E676)
+        val switchColors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = accentGreen,
+            checkedBorderColor = accentGreen,
+            uncheckedThumbColor = if (useLightChrome) Color(0xFF6B7280) else Color(0xFFD0D4DE),
+            uncheckedTrackColor = if (useLightChrome) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.14f),
+            uncheckedBorderColor = Color.Transparent
+        )
 
-                        Switch(
-                            checked = uiState.isTracking,
-                            onCheckedChange = { isChecked ->
-                                if (isChecked) viewModel.startTrackingService() else viewModel.stopTrackingService()
-                            }
-                        )
-                    }
+        FloatingGlassMenu(
+            visible = isTrackingSettingsOpen,
+            onDismiss = { isTrackingSettingsOpen = false },
+            hazeState = hazeState,
+            palette = powerPalette,
+            topOffset = if (isCompactHeight) 54.dp else 58.dp,
+            endOffset = 14.dp,
+            width = 258.dp
+        ) {
+            // Section label
+            Text(
+                text = "TRACKING & POWER",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+                color = powerPalette.contentSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "GPS Power Consumption",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Text(
-                            text = uiState.powerMode.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.65f)
-                        )
-
-                        val powerModes = GpsPowerMode.entries
-                        val powerOptions = powerModes.map { it.title }
-                        val currentPowerIndex = powerModes.indexOf(uiState.powerMode)
-
-                        GlassSegmentedControl(
-                            options = powerOptions,
-                            selectedIndex = if (currentPowerIndex >= 0) currentPowerIndex else 0,
-                            onSelect = { index ->
-                                val selectedMode = powerModes[index]
-                                viewModel.setGpsPowerMode(selectedMode)
-                                Toast.makeText(context, "GPS Power Mode: ${selectedMode.title}", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF767680).copy(alpha = 0.18f))
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Mapbox Location Puck Pulse",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "Show pulsing aura blue dot on map",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.65f)
-                            )
-                        }
-
-                        Switch(
-                            checked = uiState.isPulsingPuckEnabled,
-                            onCheckedChange = { isChecked ->
-                                viewModel.togglePulsingPuck(isChecked)
-                            }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(24.dp))
+            // Background GPS toggle row
+            GlassMenuToggleRow(
+                icon = Icons.Default.GpsFixed,
+                iconTint = if (uiState.isTracking) accentGreen else powerPalette.contentPrimary,
+                title = "Background GPS",
+                subtitle = if (uiState.isTracking) "Active" else "Auto on record",
+                checked = uiState.isTracking,
+                palette = powerPalette,
+                switchColors = switchColors,
+                onCheckedChange = { isChecked ->
+                    if (isChecked) viewModel.startTrackingService() else viewModel.stopTrackingService()
                 }
+            )
+
+            // Location Puck Pulse toggle row
+            GlassMenuToggleRow(
+                icon = Icons.Default.RadioButtonChecked,
+                iconTint = powerPalette.contentPrimary,
+                title = "Puck Pulse",
+                subtitle = "Position aura",
+                checked = uiState.isPulsingPuckEnabled,
+                palette = powerPalette,
+                switchColors = switchColors,
+                onCheckedChange = { isChecked ->
+                    viewModel.togglePulsingPuck(isChecked)
+                }
+            )
+
+            FloatingGlassMenuDivider(palette = powerPalette)
+
+            Text(
+                text = "GPS POWER MODE",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+                color = powerPalette.contentSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
+            val powerItems = listOf(
+                Triple(GpsPowerMode.HIGH_ACCURACY, "High Accuracy • 2s", Icons.Default.Bolt),
+                Triple(GpsPowerMode.BALANCED, "Balanced • 10s", Icons.Default.Balance),
+                Triple(GpsPowerMode.BATTERY_SAVER, "Battery Saver • 30s", Icons.Default.BatterySaver)
+            )
+            powerItems.forEach { (mode, label, icon) ->
+                val isSelected = uiState.powerMode == mode
+                GlassMenuActionRow(
+                    icon = icon,
+                    label = label,
+                    selected = isSelected,
+                    accentColor = accentGreen,
+                    palette = powerPalette,
+                    onClick = {
+                        viewModel.setGpsPowerMode(mode)
+                        Toast.makeText(context, "GPS Power: ${label.substringBefore(" •")}", Toast.LENGTH_SHORT).show()
+                    }
+                )
             }
         }
     }
 }
 
 @Composable
-fun GlassSegmentedControl(
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit
+private fun GlassMenuToggleRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    palette: FloatingChromePalette,
+    switchColors: SwitchColors,
+    onCheckedChange: (Boolean) -> Unit
 ) {
-    val trackShape = RoundedCornerShape(20.dp)
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(trackShape)
-            .background(Color(0xFF767680).copy(alpha = 0.24f))
-            .padding(4.dp)
+            .clickable { onCheckedChange(!checked) }
+            .padding(start = 16.dp, end = 10.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            options.forEachIndexed { index, option ->
-                val isSelected = selectedIndex == index
-                val pillColor by animateColorAsState(
-                    targetValue = if (isSelected) Color(0xFF636366) else Color.Transparent,
-                    animationSpec = tween(durationMillis = 200),
-                    label = "pillColor"
-                )
-                val textColor by animateColorAsState(
-                    targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.6f),
-                    animationSpec = tween(durationMillis = 200),
-                    label = "textColor"
-                )
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(19.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.contentPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.sp,
+                color = palette.contentSecondary,
+                maxLines = 1
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = switchColors,
+            modifier = Modifier.scale(0.82f)
+        )
+    }
+}
 
-                val pillShape = RoundedCornerShape(16.dp)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(pillShape)
-                        .background(pillColor)
-                        .clickable { onSelect(index) }
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = option,
-                        fontSize = 12.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = textColor
-                    )
+@Composable
+private fun GlassMenuActionRow(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    accentColor: Color,
+    palette: FloatingChromePalette,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) {
+                    if (palette.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f)
+                } else {
+                    Color.Transparent
                 }
-            }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) accentColor else palette.contentPrimary.copy(alpha = 0.85f),
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = palette.contentPrimary,
+            modifier = Modifier.weight(1f),
+            maxLines = 1
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = accentColor,
+                modifier = Modifier.size(17.dp)
+            )
         }
     }
 }

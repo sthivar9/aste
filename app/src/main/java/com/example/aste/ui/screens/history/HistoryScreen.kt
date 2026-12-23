@@ -29,6 +29,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
@@ -59,6 +62,7 @@ fun HistoryScreen(
     modifier: Modifier = Modifier,
     viewModel: LocationViewModel = viewModel(),
     onTripSelected: (RideSessionEntity) -> Unit = {},
+    onTripOriginChanged: (Offset) -> Unit = {},
     onStartTripClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -264,6 +268,7 @@ fun HistoryScreen(
                                 SwipeToDeleteTripItem(
                                     session = session,
                                     onClick = { onTripSelected(session) },
+                                    onOriginCaptured = onTripOriginChanged,
                                     onRequestDelete = { deleteCandidate = session }
                                 )
                             }
@@ -314,8 +319,10 @@ fun HistoryScreen(
 private fun SwipeToDeleteTripItem(
     session: RideSessionEntity,
     onClick: () -> Unit,
+    onOriginCaptured: (Offset) -> Unit,
     onRequestDelete: () -> Unit
 ) {
+    var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart) {
@@ -328,6 +335,7 @@ private fun SwipeToDeleteTripItem(
 
     SwipeToDismissBox(
         state = dismissState,
+        modifier = Modifier.onGloballyPositioned { itemCoords = it },
         enableDismissFromStartToEnd = false,
         enableDismissFromEndToStart = true,
         backgroundContent = {
@@ -357,7 +365,12 @@ private fun SwipeToDeleteTripItem(
     ) {
         TripHistoryCard(
             session = session,
-            onClick = onClick
+            onClick = {
+                itemCoords?.takeIf { it.isAttached }?.let { coords ->
+                    onOriginCaptured(coords.boundsInRoot().center)
+                }
+                onClick()
+            }
         )
     }
 }

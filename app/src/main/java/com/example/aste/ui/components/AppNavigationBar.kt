@@ -23,7 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.navigation.BottomNavItem
@@ -53,11 +55,19 @@ fun AppNavigationBar(
     val entries = BottomNavItem.entries
     val selectedIndex = entries.indexOf(selectedItem).coerceAtLeast(0)
 
+    val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
+
     Box(
         modifier = modifier
-            .navigationBarsPadding()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+            )
+            .widthIn(max = if (isCompactHeight) 420.dp else Dp.Unspecified)
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(
+                horizontal = 20.dp,
+                vertical = if (isCompactHeight) 4.dp else 8.dp
+            )
             .shadow(elevation = 10.dp, shape = navShape, spotColor = palette.shadowColor)
             .clip(navShape)
             .border(
