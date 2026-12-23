@@ -114,13 +114,13 @@ app/src/main/java/com/example/aste/
 # Run all unit tests (48 tests)
 .\gradlew.bat testDebugUnitTest --no-daemon
 
-# Build debug APK (output: app\build\outputs\apk\debug\app-debug.apk)
+# Build debug APK (output: app\build\outputs\apk\debug\Aste.apk)
 .\gradlew.bat assembleDebug --no-daemon
 ```
 
 Install on a connected device or emulator:
 ```powershell
-adb install -r "app\build\outputs\apk\debug\app-debug.apk"
+adb install -r "app\build\outputs\apk\debug\Aste.apk"
 ```
 
 ---
