@@ -1,5 +1,6 @@
 package com.example.aste.ui.screens
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -16,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -57,6 +60,17 @@ fun MainScreen(
     }
     var isTrackingSettingsOpen by remember { mutableStateOf(false) }
     var selectedTransportMode by rememberSaveable { mutableIntStateOf(0) } // 0: Walk, 1: Bike, 2: Car
+    var isHomeLightMap by remember { mutableStateOf(false) }
+
+    val useLightChrome = selectedAnalyticsSession == null &&
+        selectedItem == BottomNavItem.HOME &&
+        isHomeLightMap
+
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.context as? Activity)?.window ?: return@SideEffect
+        WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars = useLightChrome
+    }
 
     val hazeState = remember { HazeState() }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -92,6 +106,7 @@ fun MainScreen(
                         selectedTransportMode = index
                     },
                     onOpenPowerSettings = { isTrackingSettingsOpen = true },
+                    onMapLightModeChanged = { isHomeLightMap = it },
                     onTripSaved = { savedId ->
                         scope.launch {
                             val result = snackbarHostState.showSnackbar(
@@ -159,6 +174,7 @@ fun MainScreen(
                 selectedItem = selectedItem,
                 onItemSelected = { selectedItemName = it.name },
                 hazeState = hazeState,
+                isLightChrome = useLightChrome,
                 modifier = Modifier.align(Alignment.BottomCenter)
             )
         }

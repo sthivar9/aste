@@ -8,9 +8,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.location.LocationManager
 import android.os.Build
 import android.os.HandlerThread
 import android.os.IBinder
@@ -21,6 +25,7 @@ import com.example.aste.MainActivity
 import com.example.aste.R
 import com.example.aste.data.model.TrackingUiState
 import com.example.aste.data.repository.LocationRepository
+import com.example.aste.utils.LocationSettingsHelper
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatDuration
 import com.google.android.gms.location.FusedLocationProviderClient
@@ -48,7 +53,26 @@ class LocationTrackingService : Service() {
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var notificationObserverJob: Job? = null
     private var isTrackingStarted = false
+    private var currentIntervalMs = 2000L
+    private var isProviderReceiverRegistered = false
     private var lastNotificationSignature: String = ""
+
+    private val locationProviderReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != LocationManager.PROVIDERS_CHANGED_ACTION &&
+                action != LocationManager.MODE_CHANGED_ACTION
+            ) {
+                return
+            }
+            val enabled = LocationSettingsHelper.isDeviceLocationEnabled(this@LocationTrackingService)
+            LocationRepository.updateGpsAvailability(enabled)
+            if (enabled && isTrackingStarted && hasLocationPermission()) {
+                Log.i(TAG, "Device location re-enabled during tracking — re-registering updates")
+                registerFusedLocationUpdates(currentIntervalMs)
+            }
+        }
+    }
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -84,7 +108,15 @@ class LocationTrackingService : Service() {
             ACTION_STOP -> stopTracking()
             ACTION_PAUSE -> LocationRepository.pauseRecording()
             ACTION_RESUME -> LocationRepository.resumeRecording()
-            ACTION_STOP_RECORDING -> LocationRepository.stopRecordingAndSave(this)
+            ACTION_STOP_RECORDING -> {
+                if (LocationRepository.uiState.value.isRecordingSession) {
+                    LocationRepository.stopRecordingAndSave(this) {
+                        stopTracking()
+                    }
+                } else {
+                    stopTracking()
+                }
+            }
             else -> {
                 Log.w(TAG, "Unknown service action: ${intent.action}")
                 if (!isTrackingStarted) stopSelf()
@@ -126,6 +158,33 @@ class LocationTrackingService : Service() {
                 startForeground(NOTIFICATION_ID, initialNotification)
             }
 
+            currentIntervalMs = intervalMs
+            LocationRepository.updateGpsAvailability(LocationSettingsHelper.isDeviceLocationEnabled(this))
+            registerProviderReceiver()
+            registerFusedLocationUpdates(intervalMs)
+
+            isTrackingStarted = true
+            LocationRepository.updateTrackingStatus(true)
+            startObservingStateForNotification()
+        } catch (e: SecurityException) {
+            Log.e(TAG, "SecurityException starting location foreground service", e)
+            failAndStop()
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                e is ForegroundServiceStartNotAllowedException
+            ) {
+                Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
+            } else {
+                Log.e(TAG, "Failed to start location tracking", e)
+            }
+            failAndStop()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerFusedLocationUpdates(intervalMs: Long) {
+        if (!hasLocationPermission()) return
+        try {
             fusedLocationClient.removeLocationUpdates(locationCallback)
 
             val priority = if (intervalMs >= 30_000L) {
@@ -143,22 +202,35 @@ class LocationTrackingService : Service() {
                 locationCallback,
                 locationHandlerThread.looper
             )
-
-            isTrackingStarted = true
-            LocationRepository.updateTrackingStatus(true)
-            startObservingStateForNotification()
         } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException starting location foreground service", e)
-            failAndStop()
+            Log.e(TAG, "SecurityException registering location updates", e)
         } catch (e: Exception) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                e is ForegroundServiceStartNotAllowedException
-            ) {
-                Log.e(TAG, "ForegroundServiceStartNotAllowedException", e)
-            } else {
-                Log.e(TAG, "Failed to start location tracking", e)
-            }
-            failAndStop()
+            Log.e(TAG, "Failed to register fused location updates", e)
+        }
+    }
+
+    private fun registerProviderReceiver() {
+        if (isProviderReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            locationProviderReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        isProviderReceiverRegistered = true
+    }
+
+    private fun unregisterProviderReceiver() {
+        if (!isProviderReceiverRegistered) return
+        try {
+            unregisterReceiver(locationProviderReceiver)
+        } catch (_: IllegalArgumentException) {
+        } finally {
+            isProviderReceiverRegistered = false
         }
     }
 
@@ -190,6 +262,7 @@ class LocationTrackingService : Service() {
 
     private fun failAndStop() {
         isTrackingStarted = false
+        unregisterProviderReceiver()
         notificationObserverJob?.cancel()
         LocationRepository.updateTrackingStatus(false)
         stopSelf()
@@ -202,6 +275,7 @@ class LocationTrackingService : Service() {
             Log.e(TAG, "Failed to remove location updates", e)
         } finally {
             isTrackingStarted = false
+            unregisterProviderReceiver()
             notificationObserverJob?.cancel()
             LocationRepository.updateTrackingStatus(false)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -218,6 +292,7 @@ class LocationTrackingService : Service() {
             Log.e(TAG, "Error removing updates in onDestroy", e)
         }
         isTrackingStarted = false
+        unregisterProviderReceiver()
         notificationObserverJob?.cancel()
         serviceScope.cancel()
         LocationRepository.updateTrackingStatus(false)

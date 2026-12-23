@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,18 +36,30 @@ fun MapDirectionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    shape: Shape = RoundedCornerShape(10.dp)
+    shape: Shape = RoundedCornerShape(10.dp),
+    backgroundModifier: Modifier? = null,
+    borderColor: Color? = null,
+    iconColor: Color? = null,
+    inactiveIconColor: Color? = null,
+    activeFillColor: Color? = null,
+    shadowColor: Color = Color.Black,
+    monochrome: Boolean = false
 ) {
-    val bgColor = if (isAlignedToTravelDirection) {
-        Color(0xFF14241C).copy(alpha = 0.92f)
-    } else {
-        Color(0xFF181B28).copy(alpha = 0.88f)
-    }
-    val borderColor = if (isAlignedToTravelDirection) {
+    val resolvedBgModifier = backgroundModifier ?: Modifier.background(
+        if (isAlignedToTravelDirection) {
+            Color(0xFF14241C).copy(alpha = 0.92f)
+        } else {
+            Color(0xFF181B28).copy(alpha = 0.88f)
+        }
+    )
+    val resolvedBorderColor = borderColor ?: if (isAlignedToTravelDirection) {
         DirectionAccentGreen.copy(alpha = 0.85f)
     } else {
         Color.White.copy(alpha = 0.18f)
     }
+    val resolvedBorderWidth = if (!monochrome && isAlignedToTravelDirection) 1.5.dp else 1.dp
+    val primaryColor = iconColor ?: if (isAlignedToTravelDirection) DirectionAccentGreen else Color.White.copy(alpha = 0.85f)
+    val secondaryColor = inactiveIconColor ?: Color.White.copy(alpha = 0.55f)
     val description = if (isAlignedToTravelDirection) {
         "Travel direction locked — tap for north up"
     } else {
@@ -56,26 +69,36 @@ fun MapDirectionButton(
     Box(
         modifier = modifier
             .size(size)
-            .shadow(elevation = 8.dp, shape = shape, spotColor = Color.Black)
+            .then(
+                if (monochrome) Modifier
+                else Modifier.shadow(elevation = 8.dp, shape = shape, spotColor = shadowColor)
+            )
             .clip(shape)
-            .background(bgColor)
+            .then(resolvedBgModifier)
+            .background(
+                if (monochrome && isAlignedToTravelDirection && activeFillColor != null) {
+                    activeFillColor
+                } else {
+                    Color.Transparent
+                }
+            )
             .border(
-                width = if (isAlignedToTravelDirection) 1.5.dp else 1.dp,
-                color = borderColor,
+                width = resolvedBorderWidth,
+                color = resolvedBorderColor,
                 shape = shape
             )
             .clickable(onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(size * 0.56f)) {
+        Canvas(modifier = Modifier.size(size * 0.52f)) {
             val w = this.size.width
             val h = this.size.height
             val cx = w / 2f
             val cy = h / 2f
 
             if (isAlignedToTravelDirection) {
-                // Crisp forward navigation arrow pointing straight up (direction of travel)
+                // Crisp filled forward navigation arrow pointing straight up (direction of travel)
                 val arrow = Path().apply {
                     moveTo(cx, h * 0.08f)
                     lineTo(w * 0.82f, h * 0.86f)
@@ -83,24 +106,30 @@ fun MapDirectionButton(
                     lineTo(w * 0.18f, h * 0.86f)
                     close()
                 }
-                drawPath(path = arrow, color = DirectionAccentGreen)
+                drawPath(path = arrow, color = primaryColor)
             } else {
-                // Dual-color compass needle rotating with map bearing (red points geographic North)
+                // Compass needle rotating with map bearing
                 rotate(degrees = (-bearingDegrees).toFloat()) {
                     val northHalf = Path().apply {
-                        moveTo(cx, h * 0.06f)
+                        moveTo(cx, h * 0.08f)
                         lineTo(w * 0.72f, cy)
                         lineTo(w * 0.28f, cy)
                         close()
                     }
                     val southHalf = Path().apply {
-                        moveTo(cx, h * 0.94f)
+                        moveTo(cx, h * 0.92f)
                         lineTo(w * 0.72f, cy)
                         lineTo(w * 0.28f, cy)
                         close()
                     }
-                    drawPath(path = northHalf, color = CompassNorthRed)
-                    drawPath(path = southHalf, color = Color.White.copy(alpha = 0.85f))
+                    if (monochrome) {
+                        val stroke = Stroke(width = w * 0.08f)
+                        drawPath(path = southHalf, color = secondaryColor, style = stroke)
+                        drawPath(path = northHalf, color = primaryColor, style = stroke)
+                    } else {
+                        drawPath(path = northHalf, color = CompassNorthRed)
+                        drawPath(path = southHalf, color = Color.White.copy(alpha = 0.85f))
+                    }
                 }
             }
         }

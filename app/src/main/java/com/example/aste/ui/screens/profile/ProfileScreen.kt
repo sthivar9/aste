@@ -1,5 +1,7 @@
 package com.example.aste.ui.screens.profile
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,25 +14,41 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Terrain
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.aste.R
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.DailyActivity
@@ -43,10 +61,13 @@ import com.example.aste.utils.TripStatsCalculator
 import com.example.aste.utils.formatDuration
 import com.example.aste.utils.formatTotalDuration
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val WalkColor = Color(0xFF00E676)
-private val BikeColor = Color(0xFFFF9100)
+private val BikeColor = Color(0xFFFFB300)
 private val CarColor = Color(0xFF4FC3F7)
+private val CardSurface = Color(0xFF151924)
+private val CardBorder = Color.White.copy(alpha = 0.06f)
 
 @Composable
 fun ProfileScreen(
@@ -267,14 +288,7 @@ fun ProfileScreen(
                     }
                 }
             } else {
-                // 2. Weekly Active Goal Bar (tap to edit)
-                WeeklyGoalStrip(
-                    currentKm = weeklyActiveDistKm,
-                    goalKm = weeklyGoalKm,
-                    onClick = { showEditGoalDialog = true }
-                )
-
-                // 3. Clean Time-Range & Scope Filters
+                // 2. Clean Time-Range & Scope Filters
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -293,13 +307,17 @@ fun ProfileScreen(
                     )
                 }
 
-                // 4. Clean 3-Column Typographic Stats Grid (matching TripAnalyticsScreen)
+                // 3. Mode Showcase Banner Cards (1 featured full-width + 2 side-by-side)
+                ModeBannerGrid(breakdown = modeBreakdown)
+
+                // 4. Stats Summary + Weekly Goal Card
                 if (filteredSessions.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF191C29))
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CardSurface)
+                            .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
                             .padding(vertical = 18.dp, horizontal = 16.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -310,129 +328,97 @@ fun ProfileScreen(
                         )
                     }
                 } else {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        ProfileStatCell(
-                            label = "Distance",
-                            value = String.format(Locale.US, "%.1f", totalDistKm),
-                            unit = "km",
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatCell(
-                            label = "Time",
-                            value = formatTotalDuration(totalDurSec),
-                            unit = "",
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatCell(
-                            label = "Trips",
-                            value = "${filteredSessions.size}",
-                            unit = "",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        ProfileStatCell(
-                            label = "Avg Speed",
-                            value = TripAnalytics.formatSpeedValue(avgSpeedKmH),
-                            unit = "km/h",
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatCell(
-                            label = "Best Speed",
-                            value = TripAnalytics.formatSpeedValue(bestMaxSpd),
-                            unit = "km/h",
-                            modifier = Modifier.weight(1f)
-                        )
-                        ProfileStatCell(
-                            label = "Elev. Gain",
-                            value = String.format(Locale.US, "%.0f", totalElevGain),
-                            unit = "m",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
+                    StatsAndGoalCard(
+                        totalDurSec = totalDurSec,
+                        avgSpeedKmH = avgSpeedKmH,
+                        totalElevGain = totalElevGain,
+                        weeklyCurrentKm = weeklyActiveDistKm,
+                        weeklyGoalKm = weeklyGoalKm,
+                        onEditGoal = { showEditGoalDialog = true }
+                    )
                 }
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                // 5. Distance Trend Line/Area Chart Card
+                DistanceTrendCard(bars = weeklyBars)
 
-                // 5. Minimal 7-Day Activity Bar Chart
-                WeeklyActivityChart(
-                    bars = weeklyBars,
-                    accentColor = when (activityScope) {
-                        ProfileActivityScope.DRIVE -> CarColor
-                        else -> WalkColor
-                    }
-                )
-
-                // 6. Personal Records (tappable to open TripAnalyticsScreen)
-                val prItems = buildList {
+                // 6. Personal Records (2x2 Grid + full-width Biggest Climb)
+                val gridPrItems = buildList {
                     records.longestDistance?.let {
                         add(
-                            Triple(
-                                "Longest Distance",
-                                String.format(Locale.US, "%.2f km", it.distanceMeters / 1000.0),
-                                it
+                            PrCardData(
+                                label = "Longest Distance",
+                                value = String.format(Locale.US, "%.2f km", it.distanceMeters / 1000.0),
+                                icon = Icons.Default.EmojiEvents,
+                                accentColor = WalkColor,
+                                session = it
                             )
                         )
                     }
                     records.fastestSpeed?.let {
                         add(
-                            Triple(
-                                "Top Speed",
-                                "${TripAnalytics.formatSpeedValue(it.maxSpeedKmH)} km/h",
-                                it
+                            PrCardData(
+                                label = "Top Speed",
+                                value = "${TripAnalytics.formatSpeedValue(it.maxSpeedKmH)} km/h",
+                                icon = Icons.Default.Bolt,
+                                accentColor = BikeColor,
+                                session = it
                             )
                         )
                     }
                     records.bestWalkPace?.let {
                         add(
-                            Triple(
-                                "Best Walk Pace",
-                                TripAnalytics.formatPaceMinPerKm(it.avgSpeedKmH),
-                                it
+                            PrCardData(
+                                label = "Best Walk Pace",
+                                value = TripAnalytics.formatPaceMinPerKm(it.avgSpeedKmH),
+                                icon = Icons.Default.Speed,
+                                accentColor = WalkColor,
+                                session = it
                             )
                         )
                     }
                     records.longestDuration?.let {
                         add(
-                            Triple(
-                                "Longest Trip",
-                                formatDuration(it.durationSeconds),
-                                it
-                            )
-                        )
-                    }
-                    records.biggestClimb?.let {
-                        add(
-                            Triple(
-                                "Biggest Climb",
-                                String.format(Locale.US, "%.0f m", it.elevationGainMeters),
-                                it
+                            PrCardData(
+                                label = "Longest Trip",
+                                value = formatDuration(it.durationSeconds),
+                                icon = Icons.Default.Timer,
+                                accentColor = BikeColor,
+                                session = it
                             )
                         )
                     }
                 }
 
-                if (prItems.isNotEmpty()) {
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (gridPrItems.isNotEmpty() || records.biggestClimb != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SectionTitle("Personal Records")
-                        Spacer(modifier = Modifier.height(4.dp))
-                        prItems.forEach { (label, value, trip) ->
-                            RecordRow(
-                                label = label,
-                                mode = trip.transportMode,
-                                value = value,
-                                onClick = { onTripSelected(trip) }
+
+                        gridPrItems.chunked(2).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { item ->
+                                    PersonalRecordTile(
+                                        data = item,
+                                        onClick = { onTripSelected(item.session) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        records.biggestClimb?.let { climb ->
+                            BiggestClimbTile(
+                                session = climb,
+                                onClick = { onTripSelected(climb) }
                             )
                         }
                     }
                 }
-
-                // 7. Proportional Activity Breakdown
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                ActivityBreakdownSection(breakdown = modeBreakdown)
             }
             }
         }
@@ -461,51 +447,406 @@ fun ProfileScreen(
     }
 }
 
+private data class PrCardData(
+    val label: String,
+    val value: String,
+    val icon: ImageVector,
+    val accentColor: Color,
+    val session: RideSessionEntity
+)
+
+private data class ModeVisual(
+    val title: String,
+    val icon: ImageVector,
+    val accent: Color,
+    val tintBg: Color,
+    val bannerRes: Int,
+    val bannerAlignment: BiasAlignment
+)
+
+private fun modeVisualFor(mode: String): ModeVisual = when (mode) {
+    "Bike" -> ModeVisual(
+        title = "Biking",
+        icon = Icons.AutoMirrored.Filled.DirectionsBike,
+        accent = BikeColor,
+        tintBg = Color(0xFF1F1912),
+        bannerRes = R.drawable.trip_card_bike,
+        bannerAlignment = BiasAlignment(0f, -0.05f)
+    )
+    "Car" -> ModeVisual(
+        title = "Driving",
+        icon = Icons.Default.DirectionsCar,
+        accent = CarColor,
+        tintBg = Color(0xFF111D29),
+        bannerRes = R.drawable.trip_card_car,
+        bannerAlignment = BiasAlignment(0f, 0.68f)
+    )
+    else -> ModeVisual(
+        title = "Walking",
+        icon = Icons.AutoMirrored.Filled.DirectionsWalk,
+        accent = WalkColor,
+        tintBg = Color(0xFF10241B),
+        bannerRes = R.drawable.trip_card_walk,
+        bannerAlignment = BiasAlignment(0f, -0.30f)
+    )
+}
+
 @Composable
-private fun WeeklyGoalStrip(
-    currentKm: Double,
-    goalKm: Double,
-    onClick: () -> Unit
-) {
-    val progress = (currentKm / goalKm.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
+private fun ModeBannerGrid(breakdown: List<ModeSummary>) {
+    val totalDist = breakdown.sumOf { it.distanceMeters }
+    // Ensure all 3 modes exist and put the highest-distance mode in the featured top slot.
+    val byMode = breakdown.associateBy { it.mode }
+    val allModes = listOf("Walk", "Bike", "Car").map { mode ->
+        byMode[mode] ?: ModeSummary(
+            mode = mode,
+            count = 0,
+            distanceMeters = 0.0,
+            durationSeconds = 0L,
+            avgSpeedKmH = 0.0
+        )
+    }.sortedByDescending { it.distanceMeters }
+
+    val featured = allModes.first()
+    val secondary = allModes.drop(1)
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FeaturedModeBannerCard(
+            summary = featured,
+            totalDistMeters = totalDist
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            secondary.forEach { summary ->
+                SecondaryModeBannerCard(
+                    summary = summary,
+                    totalDistMeters = totalDist,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeaturedModeBannerCard(
+    summary: ModeSummary,
+    totalDistMeters: Double
+) {
+    val visual = modeVisualFor(summary.mode)
+    val shape = RoundedCornerShape(18.dp)
+    val pct = if (totalDistMeters > 0.0 && summary.distanceMeters > 0.0) {
+        ((summary.distanceMeters / totalDistMeters) * 100.0).roundToInt()
+    } else {
+        0
+    }
+    val metaLine = buildString {
+        append("${summary.count} trip${if (summary.count != 1) "s" else ""}")
+        append(" • ${formatTotalDuration(summary.durationSeconds)}")
+        if (summary.avgSpeedKmH >= 0.5) {
+            if (summary.mode == "Walk") {
+                append(" • ${TripAnalytics.formatPaceMinPerKm(summary.avgSpeedKmH)}")
+            } else {
+                append(" • ${TripAnalytics.formatSpeedValue(summary.avgSpeedKmH)} km/h")
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(118.dp)
+            .clip(shape)
+            .background(visual.tintBg)
+    ) {
+        Image(
+            painter = painterResource(id = visual.bannerRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = visual.bannerAlignment,
+            alpha = 0.52f,
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .fillMaxHeight()
+                .align(Alignment.CenterEnd)
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to visual.tintBg,
+                        0.32f to visual.tintBg,
+                        0.56f to visual.tintBg.copy(alpha = 0.78f),
+                        0.82f to visual.tintBg.copy(alpha = 0.34f),
+                        1.0f to visual.tintBg.copy(alpha = 0.28f)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = visual.icon,
+                    contentDescription = visual.title,
+                    tint = visual.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (pct > 0) "${visual.title} • $pct%" else visual.title,
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = visual.accent
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = String.format(Locale.US, "%.1f", summary.distanceMeters / 1000.0),
+                    fontSize = 32.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "km",
+                    fontSize = 14.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
             Text(
-                text = "Weekly Active Goal (Walk + Bike)",
+                text = metaLine,
                 fontSize = 12.sp,
-                color = Color.White.copy(alpha = 0.58f)
-            )
-            Text(
-                text = String.format(Locale.US, "%.1f / %.0f km", currentKm, goalKm),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White
+                lineHeight = 15.sp,
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(Color.White.copy(alpha = 0.10f))
+                .matchParentSize()
+                .border(1.dp, visual.accent.copy(alpha = 0.16f), shape)
+        )
+    }
+}
+
+@Composable
+private fun SecondaryModeBannerCard(
+    summary: ModeSummary,
+    totalDistMeters: Double,
+    modifier: Modifier = Modifier
+) {
+    val visual = modeVisualFor(summary.mode)
+    val shape = RoundedCornerShape(16.dp)
+    val pct = if (totalDistMeters > 0.0 && summary.distanceMeters > 0.0) {
+        ((summary.distanceMeters / totalDistMeters) * 100.0).roundToInt()
+    } else {
+        0
+    }
+    val metaLine = "${summary.count} trip${if (summary.count != 1) "s" else ""} • ${formatTotalDuration(summary.durationSeconds)}"
+
+    Box(
+        modifier = modifier
+            .height(98.dp)
+            .clip(shape)
+            .background(visual.tintBg)
+    ) {
+        Image(
+            painter = painterResource(id = visual.bannerRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = visual.bannerAlignment,
+            alpha = 0.48f,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to visual.tintBg.copy(alpha = 0.96f),
+                        0.45f to visual.tintBg.copy(alpha = 0.78f),
+                        1.0f to visual.tintBg.copy(alpha = 0.34f)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 13.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .fillMaxWidth(progress)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(WalkColor)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = visual.icon,
+                    contentDescription = visual.title,
+                    tint = visual.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (pct > 0) "${visual.title} • $pct%" else visual.title,
+                    fontSize = 12.sp,
+                    lineHeight = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = visual.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = String.format(Locale.US, "%.1f km", summary.distanceMeters / 1000.0),
+                fontSize = 20.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+            Text(
+                text = metaLine,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                color = Color.White.copy(alpha = 0.70f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(1.dp, visual.accent.copy(alpha = 0.16f), shape)
+        )
+    }
+}
+
+@Composable
+private fun StatsAndGoalCard(
+    totalDurSec: Long,
+    avgSpeedKmH: Double,
+    totalElevGain: Double,
+    weeklyCurrentKm: Double,
+    weeklyGoalKm: Double,
+    onEditGoal: () -> Unit
+) {
+    val shape = RoundedCornerShape(18.dp)
+    val progress = (weeklyCurrentKm / weeklyGoalKm.coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(CardSurface)
+            .border(1.dp, CardBorder, shape)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            ColoredStatColumn(
+                label = "Time",
+                value = formatTotalDuration(totalDurSec),
+                valueColor = BikeColor,
+                modifier = Modifier.weight(1f)
+            )
+            ColoredStatColumn(
+                label = "Avg Speed",
+                value = "${TripAnalytics.formatSpeedValue(avgSpeedKmH)} km/h",
+                valueColor = CarColor,
+                modifier = Modifier.weight(1.25f)
+            )
+            ColoredStatColumn(
+                label = "Elev. Gain",
+                value = String.format(Locale.US, "%.0f m", totalElevGain),
+                valueColor = WalkColor,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onEditGoal),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Weekly Goal • Walk + Bike",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = String.format(Locale.US, "%.1f / %.0f km", weeklyCurrentKm, weeklyGoalKm),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CarColor
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+            ) {
+                if (progress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progress)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(CarColor, WalkColor)
+                                )
+                            )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColoredStatColumn(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.55f),
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = value,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = valueColor,
+            maxLines = 1
+        )
     }
 }
 
@@ -519,7 +860,8 @@ private fun CompactPillRow(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF191C29))
+            .background(CardSurface)
+            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
             .padding(3.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -529,7 +871,7 @@ private fun CompactPillRow(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(9.dp))
-                    .background(if (selected) Color(0xFF2E3347) else Color.Transparent)
+                    .background(if (selected) Color(0xFF282D3E) else Color.Transparent)
                     .clickable { onSelect(index) }
                     .padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center
@@ -547,35 +889,156 @@ private fun CompactPillRow(
 }
 
 @Composable
-private fun ProfileStatCell(
-    label: String,
-    value: String,
-    unit: String,
-    modifier: Modifier = Modifier
-) {
-    Column(modifier = modifier) {
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            color = Color.White.copy(alpha = 0.50f),
-            maxLines = 1
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = value,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1
-            )
-            if (unit.isNotEmpty()) {
-                Spacer(modifier = Modifier.width(3.dp))
+private fun DistanceTrendCard(bars: List<DailyActivity>) {
+    val shape = RoundedCornerShape(18.dp)
+    val maxDist = bars.maxOfOrNull { it.distanceMeters }?.coerceAtLeast(1.0) ?: 1.0
+    val peakKm = (bars.maxOfOrNull { it.distanceMeters } ?: 0.0) / 1000.0
+    val totalWeekKm = bars.sumOf { it.distanceMeters } / 1000.0
+    val peakIndex = if (bars.any { it.distanceMeters > 0.0 }) {
+        bars.indices.maxByOrNull { bars[it].distanceMeters } ?: -1
+    } else {
+        -1
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(CardSurface)
+            .border(1.dp, CardBorder, shape)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    text = unit,
+                    text = "Distance Trend",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Text(
+                    text = String.format(Locale.US, "%.1f km", totalWeekKm),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = WalkColor
+                )
+            }
+            Text(
+                text = String.format(Locale.US, "Recent 7 days • Peak %.1f km", peakKm),
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.50f)
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(104.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            val padX = 12.dp.toPx()
+            val topPad = 10.dp.toPx()
+            val bottomPad = 6.dp.toPx()
+            val plotW = (w - padX * 2f).coerceAtLeast(1f)
+            val plotH = (h - topPad - bottomPad).coerceAtLeast(1f)
+            val baseY = topPad + plotH
+
+            // Subtle horizontal reference grid lines
+            for (i in 0..3) {
+                val gy = topPad + (plotH * i / 3f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.05f),
+                    start = Offset(0f, gy),
+                    end = Offset(w, gy),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            if (bars.isEmpty()) return@Canvas
+            val stepX = if (bars.size > 1) plotW / (bars.size - 1) else 0f
+            val points = bars.mapIndexed { index, day ->
+                val x = padX + stepX * index
+                val ratio = if (maxDist > 0.0) (day.distanceMeters / maxDist).toFloat().coerceIn(0f, 1f) else 0f
+                val y = baseY - ratio * plotH
+                Offset(x, y)
+            }
+
+            val linePath = Path().apply {
+                points.forEachIndexed { idx, p ->
+                    if (idx == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y)
+                }
+            }
+            val fillPath = Path().apply {
+                addPath(linePath)
+                lineTo(points.last().x, baseY)
+                lineTo(points.first().x, baseY)
+                close()
+            }
+
+            drawPath(
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        WalkColor.copy(alpha = 0.30f),
+                        CarColor.copy(alpha = 0.08f),
+                        Color.Transparent
+                    ),
+                    startY = topPad,
+                    endY = baseY
+                )
+            )
+            drawPath(
+                path = linePath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(CarColor, BikeColor, WalkColor)
+                ),
+                style = Stroke(
+                    width = 2.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
+
+            points.forEachIndexed { idx, p ->
+                val dotColor = when {
+                    idx == peakIndex -> WalkColor
+                    bars[idx].distanceMeters > 0.0 && bars[idx].distanceMeters / maxDist >= 0.35 -> BikeColor
+                    else -> CarColor
+                }
+                val dotSize = if (idx == peakIndex) 7.dp.toPx() else 5.5.dp.toPx()
+                drawRoundRect(
+                    color = dotColor,
+                    topLeft = Offset(p.x - dotSize / 2f, p.y - dotSize / 2f),
+                    size = Size(dotSize, dotSize),
+                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            bars.forEachIndexed { idx, day ->
+                val labelColor = when {
+                    idx == peakIndex -> WalkColor
+                    day.isToday -> Color.White
+                    day.distanceMeters > 0.0 && day.distanceMeters / maxDist >= 0.35 -> BikeColor
+                    else -> Color.White.copy(alpha = 0.50f)
+                }
+                Text(
+                    text = day.dayLabel,
                     fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.52f),
-                    modifier = Modifier.padding(bottom = 3.dp)
+                    fontWeight = if (idx == peakIndex || day.isToday) FontWeight.Bold else FontWeight.Medium,
+                    color = labelColor,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             }
         }
@@ -583,224 +1046,108 @@ private fun ProfileStatCell(
 }
 
 @Composable
-private fun WeeklyActivityChart(
-    bars: List<DailyActivity>,
-    accentColor: Color
+private fun PersonalRecordTile(
+    data: PrCardData,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val maxDist = bars.maxOfOrNull { it.distanceMeters }?.coerceAtLeast(1.0) ?: 1.0
-    val totalWeekKm = bars.sumOf { it.distanceMeters } / 1000.0
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(CardSurface)
+            .border(1.dp, CardBorder, shape)
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionTitle("Last 7 Days")
+            Icon(
+                imageVector = data.icon,
+                contentDescription = data.label,
+                tint = data.accentColor,
+                modifier = Modifier.size(18.dp)
+            )
             Text(
-                text = String.format(Locale.US, "%.1f km", totalWeekKm),
-                fontSize = 12.sp,
+                text = data.session.transportMode,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = 0.72f)
+                color = data.accentColor
             )
         }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(84.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Bottom
-        ) {
-            bars.forEach { day ->
-                val ratio = (day.distanceMeters / maxDist).toFloat().coerceIn(0f, 1f)
-                val barHeight = if (day.distanceMeters > 0.0) (ratio * 54f).coerceAtLeast(6f).dp else 4.dp
-                val barColor = when {
-                    day.distanceMeters <= 0.0 -> Color.White.copy(alpha = 0.12f)
-                    day.isToday -> accentColor
-                    else -> accentColor.copy(alpha = 0.58f)
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Bottom
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(18.dp)
-                            .height(barHeight)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(barColor)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = day.dayLabel,
-                        fontSize = 10.sp,
-                        fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.Normal,
-                        color = if (day.isToday) Color.White else Color.White.copy(alpha = 0.45f)
-                    )
-                }
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = data.value,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1
+            )
+            Text(
+                text = data.label,
+                fontSize = 11.sp,
+                color = Color.White.copy(alpha = 0.52f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
 @Composable
-private fun RecordRow(
-    label: String,
-    mode: String,
-    value: String,
+private fun BiggestClimbTile(
+    session: RideSessionEntity,
     onClick: () -> Unit
 ) {
+    val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(shape)
+            .background(CardSurface)
+            .border(1.dp, CardBorder, shape)
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White
-            )
-            Text(
-                text = mode,
-                fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.48f)
-            )
-        }
-        Text(
-            text = value,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = "View trip",
-            tint = Color.White.copy(alpha = 0.4f),
-            modifier = Modifier.size(18.dp)
-        )
-    }
-}
-
-@Composable
-private fun ActivityBreakdownSection(breakdown: List<ModeSummary>) {
-    val totalDist = breakdown.sumOf { it.distanceMeters }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle("Activity Breakdown")
-
-        if (totalDist > 0.0) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
-            ) {
-                breakdown.forEach { summary ->
-                    if (summary.distanceMeters > 0.0) {
-                        val color = when (summary.mode) {
-                            "Walk" -> WalkColor
-                            "Bike" -> BikeColor
-                            else -> CarColor
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .weight((summary.distanceMeters / totalDist).toFloat().coerceAtLeast(0.01f))
-                                .background(color)
-                        )
-                    }
-                }
-            }
-        }
-
-        breakdown.forEach { summary ->
-            val (icon, title, color) = when (summary.mode) {
-                "Bike" -> Triple(Icons.AutoMirrored.Filled.DirectionsBike, "Biking", BikeColor)
-                "Car" -> Triple(Icons.Default.DirectionsCar, "Driving", CarColor)
-                else -> Triple(Icons.AutoMirrored.Filled.DirectionsWalk, "Walking", WalkColor)
-            }
-            ModeBreakdownRow(
-                icon = icon,
-                title = title,
-                summary = summary,
-                color = color
-            )
-        }
-    }
-}
-
-@Composable
-private fun ModeBreakdownRow(
-    icon: ImageVector,
-    title: String,
-    summary: ModeSummary,
-    color: Color
-) {
-    val secondary = buildString {
-        append("${summary.count} trip${if (summary.count != 1) "s" else ""}")
-        if (summary.durationSeconds > 0L) {
-            append(" • ${formatTotalDuration(summary.durationSeconds)}")
-        }
-        if (summary.avgSpeedKmH >= 0.5) {
-            if (summary.mode == "Walk") {
-                append(" • ${TripAnalytics.formatPaceMinPerKm(summary.avgSpeedKmH)}")
-            } else {
-                append(" • ${TripAnalytics.formatSpeedValue(summary.avgSpeedKmH)} km/h")
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(38.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(color.copy(alpha = 0.14f)),
+                .background(Color(0xFFFBC02D)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = color,
+                imageVector = Icons.Default.Terrain,
+                contentDescription = "Biggest Climb",
+                tint = Color(0xFF151924),
                 modifier = Modifier.size(20.dp)
             )
         }
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                text = "Biggest Climb",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
                 color = Color.White
             )
             Text(
-                text = secondary,
+                text = session.transportMode,
                 fontSize = 11.sp,
-                color = Color.White.copy(alpha = 0.50f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.Medium,
+                color = BikeColor
             )
         }
         Text(
-            text = String.format(Locale.US, "%.1f km", summary.distanceMeters / 1000.0),
-            fontSize = 14.sp,
+            text = String.format(Locale.US, "%.0f m", session.elevationGainMeters),
+            fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = BikeColor
         )
     }
 }
@@ -809,9 +1156,9 @@ private fun ModeBreakdownRow(
 private fun SectionTitle(text: String) {
     Text(
         text = text,
-        fontSize = 14.sp,
+        fontSize = 16.sp,
         fontWeight = FontWeight.Bold,
-        color = Color.White.copy(alpha = 0.85f)
+        color = Color.White
     )
 }
 

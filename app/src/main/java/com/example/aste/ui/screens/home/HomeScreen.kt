@@ -1,10 +1,14 @@
 package com.example.aste.ui.screens.home
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationSearching
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -46,14 +51,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.model.GpsSignalQuality
 import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.BitChordMenuFrostDark
+import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.components.MapDirectionButton
+import com.example.aste.ui.components.floatingGlass
+import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.viewmodel.LocationViewModel
+import com.example.aste.utils.LocationSettingsHelper
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatDuration
+import com.google.android.gms.common.api.ResolvableApiException
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
+import com.google.android.gms.location.Priority
+import kotlinx.coroutines.delay
 import com.mapbox.android.gestures.MoveGestureDetector
 import com.mapbox.android.gestures.RotateGestureDetector
 import com.mapbox.geojson.Feature
@@ -84,10 +102,7 @@ import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.scalebar.scalebar
 import kotlin.math.abs
 import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeDefaults
-import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
 import java.util.Locale
 
 private const val LIVE_ROUTE_SOURCE_ID = "home-live-route-source"
@@ -121,11 +136,14 @@ fun HomeScreen(
     transportModeIndex: Int = 0,
     onSelectTransportMode: (Int) -> Unit = {},
     onOpenPowerSettings: () -> Unit = {},
+    onMapLightModeChanged: (Boolean) -> Unit = {},
     onTripSaved: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current.density
     val uiState by viewModel.uiState.collectAsState()
+    val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsState()
 
     var currentMapStyle by remember { mutableStateOf(Style.DARK) }
     var isLayersSheetOpen by remember { mutableStateOf(false) }
@@ -184,15 +202,6 @@ fun HomeScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { }
 
-    val backgroundLocationLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) {
-        pendingRecordingMode?.let { mode ->
-            viewModel.startRecording(mode)
-            pendingRecordingMode = null
-        }
-    }
-
     fun maybeRequestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasAskedNotificationPermission) {
             val granted = ContextCompat.checkSelfPermission(
@@ -203,6 +212,16 @@ fun HomeScreen(
                 hasAskedNotificationPermission = true
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        pendingRecordingMode?.let { mode ->
+            maybeRequestNotificationPermission()
+            viewModel.startRecording(mode)
+            pendingRecordingMode = null
         }
     }
 
@@ -286,6 +305,48 @@ fun HomeScreen(
         }
     }
 
+    val locationSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            isFollowingUser = true
+            viewModel.startForegroundLocationUpdates()
+            viewModel.requestImmediateLocationFix()
+            viewModel.triggerPuckRefresh()
+        }
+    }
+
+    fun promptEnableDeviceLocation() {
+        val request = LocationSettingsRequest.Builder()
+            .addLocationRequest(
+                LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2000L).build()
+            )
+            .setAlwaysShow(true)
+            .build()
+
+        LocationServices.getSettingsClient(context)
+            .checkLocationSettings(request)
+            .addOnSuccessListener {
+                isFollowingUser = true
+                viewModel.startForegroundLocationUpdates()
+                viewModel.requestImmediateLocationFix()
+                viewModel.triggerPuckRefresh()
+            }
+            .addOnFailureListener { exception ->
+                if (exception is ResolvableApiException) {
+                    try {
+                        locationSettingsLauncher.launch(
+                            IntentSenderRequest.Builder(exception.resolution).build()
+                        )
+                    } catch (_: Throwable) {
+                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }
+                } else {
+                    context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+            }
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -295,51 +356,83 @@ fun HomeScreen(
         if (fineGranted || coarseGranted) {
             isLocationPermissionGranted = true
             isFollowingUser = true
-            maybeRequestNotificationPermission()
-            viewModel.startTrackingService()
+            if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                viewModel.startForegroundLocationUpdates()
+                viewModel.requestImmediateLocationFix()
+                viewModel.triggerPuckRefresh()
+            } else {
+                promptEnableDeviceLocation()
+            }
         } else {
             Toast.makeText(context, "Location permission denied", Toast.LENGTH_SHORT).show()
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (isLocationPermissionGranted) {
-            maybeRequestNotificationPermission()
-            viewModel.startTrackingService()
+    // Lifecycle-scoped foreground GPS updates (no foreground service / notification while browsing)
+    DisposableEffect(lifecycleOwner, isLocationPermissionGranted) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (isLocationPermissionGranted) {
+                        viewModel.startForegroundLocationUpdates()
+                        if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                            viewModel.requestImmediateLocationFix()
+                            viewModel.triggerPuckRefresh()
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.stopForegroundLocationUpdates()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            isLocationPermissionGranted
+        ) {
+            viewModel.startForegroundLocationUpdates()
+            if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                viewModel.requestImmediateLocationFix()
+            }
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopForegroundLocationUpdates()
         }
     }
 
     fun onMyPositionClick() {
-        if (isLocationPermissionGranted) {
-            isFollowingUser = true
-            uiState.currentLocation?.let { location ->
-                animateCameraToLocation(location.latitude, location.longitude)
-            }
-            maybeRequestNotificationPermission()
-            viewModel.startTrackingService()
-        } else {
+        if (!isLocationPermissionGranted) {
             locationPermissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
+            return
+        }
+
+        if (!LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+            promptEnableDeviceLocation()
+            return
+        }
+
+        isFollowingUser = true
+        viewModel.triggerPuckRefresh()
+        viewModel.startForegroundLocationUpdates()
+        viewModel.requestImmediateLocationFix()
+        uiState.currentLocation?.let { location ->
+            animateCameraToLocation(location.latitude, location.longitude)
         }
     }
 
-    val glassModifier = if (hazeState != null) {
-        Modifier.hazeEffect(
-            state = hazeState,
-            style = HazeDefaults.style(
-                backgroundColor = BitChordMenuFrostDark.copy(alpha = 0.80f),
-                blurRadius = 22.dp
-            )
-        ) {
-            inputScale = HazeInputScale.Fixed(0.33f)
-        }
-    } else {
-        Modifier.background(BitChordMenuFrostDark.copy(alpha = 0.88f))
+    val isLightMap = currentMapStyle == Style.LIGHT
+    LaunchedEffect(isLightMap) {
+        onMapLightModeChanged(isLightMap)
     }
+    val palette = rememberFloatingChromePalette(isLightChrome = isLightMap)
+    val glassModifier = Modifier.floatingGlass(hazeState = hazeState, palette = palette)
 
     val modeNames = listOf("Walk", "Bike", "Car")
     val currentModeName = modeNames.getOrElse(transportModeIndex) { "Walk" }
@@ -384,12 +477,31 @@ fun HomeScreen(
                 }
             }
 
-            MapEffect(isLocationPermissionGranted, uiState.isPulsingPuckEnabled) { mapView ->
+            MapEffect(
+                isLocationPermissionGranted,
+                uiState.isPulsingPuckEnabled,
+                uiState.isGpsAvailable,
+                puckRefreshTrigger
+            ) { mapView ->
                 try {
                     if (isLocationPermissionGranted) {
-                        mapView.location.updateSettings {
-                            enabled = true
-                            pulsingEnabled = uiState.isPulsingPuckEnabled
+                        val deviceLocationOn = LocationSettingsHelper.isDeviceLocationEnabled(context)
+                        if (!deviceLocationOn) {
+                            mapView.location.updateSettings {
+                                enabled = false
+                            }
+                        } else {
+                            if (puckRefreshTrigger > 0) {
+                                // Reset Mapbox's internal location engine so the blue puck recovers after GPS OFF -> ON.
+                                mapView.location.updateSettings {
+                                    enabled = false
+                                }
+                                delay(60L)
+                            }
+                            mapView.location.updateSettings {
+                                enabled = true
+                                pulsingEnabled = uiState.isPulsingPuckEnabled
+                            }
                         }
                     }
                 } catch (_: Throwable) {
@@ -443,7 +555,7 @@ fun HomeScreen(
             }
         }
 
-        // Subtle top gradient scrim so status-bar icons stay legible over Light & Satellite maps
+        // Subtle top gradient scrim so status-bar icons stay legible over Light & Dark maps
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -451,11 +563,19 @@ fun HomeScreen(
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.55f),
-                            Color.Black.copy(alpha = 0.16f),
-                            Color.Transparent
-                        )
+                        colors = if (isLightMap) {
+                            listOf(
+                                Color.White.copy(alpha = 0.52f),
+                                Color.White.copy(alpha = 0.14f),
+                                Color.Transparent
+                            )
+                        } else {
+                            listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.16f),
+                                Color.Transparent
+                            )
+                        }
                     )
                 )
         )
@@ -479,6 +599,7 @@ fun HomeScreen(
                 GpsStatusPill(
                     quality = gpsQuality,
                     accuracyMeters = uiState.gpsAccuracyMeters,
+                    palette = palette,
                     glassModifier = glassModifier
                 )
 
@@ -487,21 +608,24 @@ fun HomeScreen(
                     selectedIndex = transportModeIndex,
                     enabled = !uiState.isRecordingSession,
                     onSelect = onSelectTransportMode,
+                    palette = palette,
                     glassModifier = glassModifier
                 )
 
                 // Quick Map Layers + GPS Settings icon buttons
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FloatingCircleIconButton(
                         icon = Icons.Default.Layers,
                         contentDescription = "Map Layers",
                         onClick = { isLayersSheetOpen = true },
+                        palette = palette,
                         glassModifier = glassModifier
                     )
                     FloatingCircleIconButton(
                         icon = Icons.Default.Tune,
                         contentDescription = "Tracking & Power Settings",
                         onClick = onOpenPowerSettings,
+                        palette = palette,
                         glassModifier = glassModifier
                     )
                 }
@@ -511,47 +635,85 @@ fun HomeScreen(
                 LiquidGlassStatusBadge(
                     message = "Offline Mode • Cached map tiles",
                     iconColor = Color(0xFFFF9800),
+                    palette = palette,
                     glassModifier = glassModifier
                 )
             }
         }
 
-        // Anchored bottom stack: Locate FAB sits cleanly 14.dp above either the idle Start CTA or the Recording HUD
+        // Anchored bottom stack: right column (Altitude, Direction, Locate) above centered Start Tracking CTA or Recording HUD
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 114.dp),
+                .padding(bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Right-aligned map controls: Travel Direction stacked cleanly above Follow / Recenter
+            // Right-aligned map controls: Altitude (when available) stacked above Direction & Follow/Recenter
             Column(
                 modifier = Modifier.align(Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .then(glassModifier)
+                            .border(1.dp, palette.border, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "${uiState.altitudeMeters!!.toInt()}",
+                                fontSize = 13.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.contentPrimary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "m",
+                                fontSize = 9.sp,
+                                lineHeight = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.contentSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
                 MapDirectionButton(
                     bearingDegrees = currentMapBearing,
                     isAlignedToTravelDirection = isCourseUp,
                     onClick = { onDirectionButtonClick() },
                     size = 48.dp,
-                    shape = CircleShape
+                    shape = CircleShape,
+                    backgroundModifier = glassModifier,
+                    borderColor = palette.border,
+                    iconColor = palette.contentPrimary,
+                    inactiveIconColor = palette.contentSecondary,
+                    activeFillColor = palette.activePill,
+                    shadowColor = palette.shadowColor,
+                    monochrome = true
                 )
 
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .shadow(elevation = 10.dp, shape = CircleShape, spotColor = Color.Black)
                         .clip(CircleShape)
-                        .background(
-                            if (isFollowingUser) Color(0xFF14241C).copy(alpha = 0.92f)
-                            else BitChordMenuFrostDark.copy(alpha = 0.88f)
-                        )
+                        .then(glassModifier)
+                        .background(if (isFollowingUser) palette.activePill else Color.Transparent)
                         .border(
-                            width = if (isFollowingUser) 1.5.dp else 1.dp,
-                            color = if (isFollowingUser) AccentGreen.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f),
+                            width = 1.dp,
+                            color = palette.border,
                             shape = CircleShape
                         )
                         .clickable { onMyPositionClick() },
@@ -560,81 +722,60 @@ fun HomeScreen(
                     if (uiState.currentLocation == null) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(20.dp),
-                            color = Color.White,
+                            color = palette.contentPrimary,
                             strokeWidth = 2.dp
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.MyLocation,
+                            imageVector = if (isFollowingUser) Icons.Default.MyLocation else Icons.Default.LocationSearching,
                             contentDescription = "Recenter on my location",
-                            tint = if (isFollowingUser) AccentGreen else Color.White.copy(alpha = 0.85f),
+                            tint = if (isFollowingUser) palette.contentPrimary else palette.contentSecondary,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
 
-            // Bottom Recording HUD
+            // Bottom Recording HUD (centered Start Tracking pill when idle)
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
                 if (!uiState.isRecordingSession) {
-                    // Idle State: translucent glass Start Tracking CTA + subtle Altitude chip
+                    val startPillShape = RoundedCornerShape(percent = 50)
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
-                                    .then(glassModifier)
-                                    .padding(horizontal = 12.dp, vertical = 12.dp)
-                            ) {
-                                Text(
-                                    text = "${uiState.altitudeMeters!!.toInt()} m",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .shadow(elevation = 12.dp, shape = RoundedCornerShape(26.dp), spotColor = Color.Black)
-                                .clip(RoundedCornerShape(26.dp))
-                                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(26.dp))
-                                .then(glassModifier)
-                                .clickable {
-                                    if (!isLocationPermissionGranted) {
-                                        onMyPositionClick()
-                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
-                                        pendingRecordingMode = currentModeName
-                                        showBackgroundLocationRationale = true
-                                    } else {
-                                        viewModel.startRecording(currentModeName)
-                                    }
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(startPillShape)
+                            .then(glassModifier)
+                            .border(1.dp, palette.border, startPillShape)
+                            .clickable {
+                                if (!isLocationPermissionGranted) {
+                                    onMyPositionClick()
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
+                                    pendingRecordingMode = currentModeName
+                                    showBackgroundLocationRationale = true
+                                } else {
+                                    maybeRequestNotificationPermission()
+                                    viewModel.startRecording(currentModeName)
                                 }
-                                .padding(horizontal = 24.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Start Tracking",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "Start Tracking",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                        }
+                            }
+                            .padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Start Tracking",
+                            tint = palette.contentPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Start Tracking",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.contentPrimary
+                        )
                     }
                 } else {
                 // Active / Paused Recording HUD Card
@@ -666,15 +807,14 @@ fun HomeScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .shadow(elevation = 14.dp, shape = hudShape, spotColor = Color.Black)
+                        .shadow(elevation = 10.dp, shape = hudShape, spotColor = palette.shadowColor)
                         .clip(hudShape)
+                        .then(glassModifier)
                         .border(
                             width = 1.dp,
-                            color = if (uiState.isPaused) AccentAmber.copy(alpha = 0.55f)
-                            else AccentRed.copy(alpha = 0.45f),
+                            color = palette.border,
                             shape = hudShape
                         )
-                        .then(glassModifier)
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -699,13 +839,13 @@ fun HomeScreen(
                                 text = if (uiState.isPaused) "Paused • $currentModeName" else "Recording • $currentModeName",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.85f)
+                                color = palette.contentPrimary
                             )
                         }
                         Text(
                             text = "Alt $altText",
                             fontSize = 11.sp,
-                            color = Color.White.copy(alpha = 0.62f)
+                            color = palette.contentSecondary
                         )
                     }
 
@@ -717,16 +857,19 @@ fun HomeScreen(
                         HudMetric(
                             label = "Duration",
                             value = formatDuration(uiState.recordingDurationSeconds, alwaysShowHours = true),
+                            palette = palette,
                             modifier = Modifier.weight(1f)
                         )
                         HudMetric(
                             label = "Distance",
                             value = String.format(Locale.US, "%.2f km", uiState.recordingDistanceMeters / 1000.0),
+                            palette = palette,
                             modifier = Modifier.weight(1f)
                         )
                         HudMetric(
                             label = thirdMetricLabel,
                             value = thirdMetricValue,
+                            palette = palette,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -739,8 +882,8 @@ fun HomeScreen(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
+                                .clip(RoundedCornerShape(percent = 50))
+                                .background(palette.activePill)
                                 .clickable {
                                     if (uiState.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
                                 }
@@ -751,22 +894,22 @@ fun HomeScreen(
                             Icon(
                                 imageVector = if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = if (uiState.isPaused) "Resume" else "Pause",
-                                tint = Color.White,
+                                tint = palette.contentPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (uiState.isPaused) "Resume" else "Pause",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.contentPrimary
                             )
                         }
 
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(percent = 50))
                                 .background(AccentRed.copy(alpha = 0.90f))
                                 .clickable { showStopConfirmDialog = true }
                                 .padding(vertical = 10.dp),
@@ -783,7 +926,7 @@ fun HomeScreen(
                             Text(
                                 text = "Stop",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
                                 color = Color.White
                             )
                         }
@@ -909,6 +1052,7 @@ fun HomeScreen(
                 onDismissRequest = {
                     showBackgroundLocationRationale = false
                     pendingRecordingMode?.let { mode ->
+                        maybeRequestNotificationPermission()
                         viewModel.startRecording(mode)
                         pendingRecordingMode = null
                     }
@@ -941,6 +1085,7 @@ fun HomeScreen(
                     TextButton(onClick = {
                         showBackgroundLocationRationale = false
                         pendingRecordingMode?.let { mode ->
+                            maybeRequestNotificationPermission()
                             viewModel.startRecording(mode)
                             pendingRecordingMode = null
                         }
@@ -963,6 +1108,7 @@ private fun buildLiveRouteFeatures(points: List<Pair<Double, Double>>): FeatureC
 private fun GpsStatusPill(
     quality: GpsSignalQuality,
     accuracyMeters: Float?,
+    palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
     val dotColor = when (quality) {
@@ -978,12 +1124,13 @@ private fun GpsStatusPill(
 
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(percent = 50))
             .then(glassModifier)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .border(1.dp, palette.border, RoundedCornerShape(percent = 50))
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
@@ -995,7 +1142,7 @@ private fun GpsStatusPill(
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White
+            color = palette.contentPrimary
         )
     }
 }
@@ -1005,6 +1152,7 @@ private fun ModeChipSelector(
     selectedIndex: Int,
     enabled: Boolean,
     onSelect: (Int) -> Unit,
+    palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
     val items = listOf(
@@ -1014,9 +1162,10 @@ private fun ModeChipSelector(
     )
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(20.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(percent = 50))
             .then(glassModifier)
+            .border(1.dp, palette.border, RoundedCornerShape(percent = 50))
             .alpha(if (enabled) 1f else 0.7f)
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1026,16 +1175,17 @@ private fun ModeChipSelector(
             val selected = index == selectedIndex
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(if (selected) palette.activePill else Color.Transparent)
                     .clickable(enabled = enabled) { onSelect(index) }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 11.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = label,
-                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.55f),
+                    tint = if (selected) palette.contentPrimary else palette.contentSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1048,23 +1198,31 @@ private fun FloatingCircleIconButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
+    palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
+    // 44.dp unclipped touch target around a crisp 40.dp glass circle (avoids nested clip hiding Haze/border)
     Box(
         modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-            .then(glassModifier)
+            .size(44.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = Color.White,
-            modifier = Modifier.size(18.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .then(glassModifier)
+                .border(1.dp, palette.border, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = palette.contentPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -1072,6 +1230,7 @@ private fun FloatingCircleIconButton(
 private fun HudMetric(
     label: String,
     value: String,
+    palette: FloatingChromePalette,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -1082,13 +1241,13 @@ private fun HudMetric(
             text = value,
             fontSize = 15.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = palette.contentPrimary,
             maxLines = 1
         )
         Text(
             text = label,
             fontSize = 10.sp,
-            color = Color.White.copy(alpha = 0.55f),
+            color = palette.contentSecondary,
             maxLines = 1
         )
     }
@@ -1099,24 +1258,25 @@ fun LiquidGlassStatusBadge(
     message: String,
     iconColor: Color,
     modifier: Modifier = Modifier,
+    palette: FloatingChromePalette = rememberFloatingChromePalette(isLightChrome = false),
     glassModifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(percent = 50)
     Box(
         modifier = modifier
             .shadow(
-                elevation = 10.dp,
+                elevation = 8.dp,
                 shape = shape,
-                spotColor = Color.Black,
-                ambientColor = Color.Black
+                spotColor = palette.shadowColor,
+                ambientColor = palette.shadowColor
             )
             .clip(shape)
+            .then(glassModifier)
             .border(
-                width = 1.2.dp,
-                color = Color.White.copy(alpha = 0.22f),
+                width = 1.dp,
+                color = palette.border,
                 shape = shape
             )
-            .then(glassModifier)
             .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
         Row(
@@ -1132,8 +1292,8 @@ fun LiquidGlassStatusBadge(
             Text(
                 text = message,
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
+                fontWeight = FontWeight.SemiBold,
+                color = palette.contentPrimary
             )
         }
     }

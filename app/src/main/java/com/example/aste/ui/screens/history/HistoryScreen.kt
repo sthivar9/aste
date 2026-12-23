@@ -3,6 +3,7 @@ package com.example.aste.ui.screens.history
 import android.text.format.DateFormat
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,14 +22,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.aste.R
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.TripAnalytics
@@ -357,11 +366,30 @@ fun TripHistoryCard(
     session: RideSessionEntity,
     onClick: () -> Unit
 ) {
+    val cardBaseColor = Color(0xFF171A26)
     val cardShape = RoundedCornerShape(18.dp)
-    val (modeIcon, accentColor) = when (session.transportMode) {
-        "Bike" -> Icons.AutoMirrored.Filled.DirectionsBike to ModeBikeColor
-        "Car" -> Icons.Default.DirectionsCar to ModeCarColor
-        else -> Icons.AutoMirrored.Filled.DirectionsWalk to ModeWalkColor
+    val (modeIcon, accentColor, bannerRes) = when (session.transportMode) {
+        "Bike" -> Triple(
+            Icons.AutoMirrored.Filled.DirectionsBike,
+            ModeBikeColor,
+            R.drawable.trip_card_bike
+        )
+        "Car" -> Triple(
+            Icons.Default.DirectionsCar,
+            ModeCarColor,
+            R.drawable.trip_card_car
+        )
+        else -> Triple(
+            Icons.AutoMirrored.Filled.DirectionsWalk,
+            ModeWalkColor,
+            R.drawable.trip_card_walk
+        )
+    }
+
+    val bannerAlignment = when (session.transportMode) {
+        "Car" -> BiasAlignment(0f, 0.68f)
+        "Bike" -> BiasAlignment(0f, -0.1f)
+        else -> BiasAlignment(0f, -0.35f)
     }
 
     val metaLine = buildString {
@@ -373,55 +401,109 @@ fun TripHistoryCard(
                 append(" • ${TripAnalytics.formatSpeedValue(session.avgSpeedKmH)} km/h")
             }
         }
+    }
+
+    val rightMetaLine = buildString {
+        append(formatDuration(session.durationSeconds))
         if (session.elevationGainMeters >= 1.0) {
             append(String.format(Locale.US, " • +%.0fm", session.elevationGainMeters))
         }
     }
 
+    val rightTextShadow = Shadow(
+        color = Color.Black.copy(alpha = 0.6f),
+        offset = Offset(0f, 1f),
+        blurRadius = 6f
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .height(82.dp)
             .clip(cardShape)
-            .background(Color(0xFF171A26))
-            .border(width = 1.dp, color = Color.White.copy(alpha = 0.08f), shape = cardShape)
+            .background(cardBaseColor)
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 13.dp)
     ) {
+        // Right-aligned activity banner photo (slightly brighter on the right third)
+        Image(
+            painter = painterResource(id = bannerRes),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alignment = bannerAlignment,
+            alpha = 0.68f,
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .fillMaxHeight()
+                .align(Alignment.CenterEnd)
+        )
+
+        // Seamless multi-stop horizontal fade (eliminates vertical seam while keeping right photo vibrant)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to cardBaseColor,
+                        0.26f to cardBaseColor,
+                        0.42f to cardBaseColor.copy(alpha = 0.84f),
+                        0.64f to cardBaseColor.copy(alpha = 0.42f),
+                        0.85f to cardBaseColor.copy(alpha = 0.24f),
+                        1.0f to cardBaseColor.copy(alpha = 0.30f)
+                    )
+                )
+        )
+
+        // Subtle vertical vignette for crisp white text legibility over bright skies/paths
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0xFF0C0E16).copy(alpha = 0.30f)
+                        )
+                    )
+                )
+        )
+
+        // Foreground trip info
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentColor.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
             ) {
-                Icon(
-                    imageVector = modeIcon,
-                    contentDescription = session.transportMode,
-                    tint = accentColor,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${session.transportMode} Trip",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = modeIcon,
+                        contentDescription = session.transportMode,
+                        tint = accentColor,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Text(
+                        text = "${session.transportMode} Trip",
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = metaLine,
                     fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.55f),
+                    lineHeight = 14.sp,
+                    color = Color.White.copy(alpha = 0.72f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -429,19 +511,41 @@ fun TripHistoryCard(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            Column(horizontalAlignment = Alignment.End) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
                     text = String.format(Locale.US, "%.2f km", session.distanceMeters / 1000.0),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    style = TextStyle(
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        shadow = rightTextShadow
+                    ),
+                    maxLines = 1
                 )
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = formatDuration(session.durationSeconds),
-                    fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.55f)
+                    text = rightMetaLine,
+                    style = TextStyle(
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.84f),
+                        shadow = rightTextShadow
+                    ),
+                    maxLines = 1
                 )
             }
         }
+
+        // Crisp hairline border drawn over the blended photo
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .border(width = 1.dp, color = Color.White.copy(alpha = 0.08f), shape = cardShape)
+        )
     }
 }

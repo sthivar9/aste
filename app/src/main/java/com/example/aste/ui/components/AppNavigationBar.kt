@@ -44,8 +44,10 @@ fun AppNavigationBar(
     selectedItem: BottomNavItem,
     onItemSelected: (BottomNavItem) -> Unit,
     hazeState: HazeState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLightChrome: Boolean = false
 ) {
+    val palette = rememberFloatingChromePalette(isLightChrome)
     val navShape = RoundedCornerShape(percent = 50)
     val itemShape = RoundedCornerShape(percent = 50)
     val entries = BottomNavItem.entries
@@ -56,17 +58,17 @@ fun AppNavigationBar(
             .navigationBarsPadding()
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp)
-            .shadow(elevation = 10.dp, shape = navShape, spotColor = Color.Black)
+            .shadow(elevation = 10.dp, shape = navShape, spotColor = palette.shadowColor)
             .clip(navShape)
             .border(
                 width = 1.dp,
-                color = Color.White.copy(alpha = 0.16f),
+                color = palette.border,
                 shape = navShape
             )
             .hazeEffect(
                 state = hazeState,
                 style = HazeDefaults.style(
-                    backgroundColor = BitChordMenuFrostDark.copy(alpha = 0.80f),
+                    backgroundColor = palette.glassSurface,
                     blurRadius = 22.dp
                 )
             ) {
@@ -100,7 +102,7 @@ fun AppNavigationBar(
                         .width(tabWidth)
                         .fillMaxHeight()
                         .clip(itemShape)
-                        .background(Color.White.copy(alpha = 0.20f))
+                        .background(palette.activePill)
                 )
 
                 Row(
@@ -111,7 +113,7 @@ fun AppNavigationBar(
                         val isSelected = selectedItem == item
 
                         val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) Color.White else Color.White.copy(alpha = 0.55f),
+                            targetValue = if (isSelected) palette.contentPrimary else palette.contentSecondary,
                             animationSpec = tween(durationMillis = 180),
                             label = "contentColor"
                         )
