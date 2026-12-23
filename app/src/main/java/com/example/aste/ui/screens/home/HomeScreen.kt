@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -54,6 +56,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.model.GpsSignalQuality
 import com.example.aste.data.model.classifyGpsQuality
@@ -103,8 +106,12 @@ import com.mapbox.maps.plugin.scalebar.scalebar
 import kotlin.math.abs
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import java.util.Locale
 
+private const val TAG = "HomeScreen"
 private const val LIVE_ROUTE_SOURCE_ID = "home-live-route-source"
 private const val LIVE_ROUTE_CASING_LAYER_ID = "home-live-route-casing-layer"
 private const val LIVE_ROUTE_LINE_LAYER_ID = "home-live-route-line-layer"
@@ -142,25 +149,25 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current.density
-    val uiState by viewModel.uiState.collectAsState()
-    val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsStateWithLifecycle()
 
-    var currentMapStyle by remember { mutableStateOf(Style.DARK) }
+    var currentMapStyle by rememberSaveable { mutableStateOf(Style.DARK) }
     var isLayersSheetOpen by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
 
-    var isLocationPermissionGranted by remember {
-        mutableStateOf(
+    fun checkLocationPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(
                 context,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.ACCESS_COARSE_LOCATION
-                ) == PackageManager.PERMISSION_GRANTED
-        )
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
     }
+
+    var isLocationPermissionGranted by remember { mutableStateOf(checkLocationPermission()) }
 
     val initialLat = uiState.currentLocation?.latitude ?: 37.7749
     val initialLng = uiState.currentLocation?.longitude ?: -122.4194
@@ -183,9 +190,20 @@ fun HomeScreen(
     var isFollowingUser by remember { mutableStateOf(true) }
     var isCourseUp by remember { mutableStateOf(false) }
     var lastValidBearing by remember { mutableDoubleStateOf(0.0) }
+    var hasInitialBearing by remember { mutableStateOf(false) }
     var hasAskedNotificationPermission by remember { mutableStateOf(false) }
     var showBackgroundLocationRationale by remember { mutableStateOf(false) }
-    var pendingRecordingMode by remember { mutableStateOf<String?>(null) }
+    var pendingRecordingMode by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Keep latest live route points accessible inside styleLoaded callbacks
+    val latestLiveRoutePoints by rememberUpdatedState(uiState.liveRoutePoints)
+
+    // Auto-dismiss Stop confirmation dialog if recording ends externally (e.g., from notification)
+    LaunchedEffect(uiState.isRecordingSession) {
+        if (!uiState.isRecordingSession) {
+            showStopConfirmDialog = false
+        }
+    }
 
     val hasBackgroundLocationPermission = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -231,10 +249,16 @@ fun HomeScreen(
         return currentMapBearing + TripAnalytics.shortestAngleDeltaDegrees(currentMapBearing, target)
     }
 
-    fun animateCameraToLocation(latitude: Double, longitude: Double, bearing: Double? = null) {
+    // Only set zoom when explicitly requested (e.g., recenter tap) so pinch-zoom is preserved while following.
+    fun animateCameraToLocation(
+        latitude: Double,
+        longitude: Double,
+        zoom: Double? = null,
+        bearing: Double? = null
+    ) {
         val builder = CameraOptions.Builder()
             .center(Point.fromLngLat(longitude, latitude))
-            .zoom(15.5)
+        if (zoom != null) builder.zoom(zoom)
         if (bearing != null) builder.bearing(shortestBearingFromCurrent(bearing))
         mapViewportState.easeTo(
             cameraOptions = builder.build(),
@@ -266,6 +290,7 @@ fun HomeScreen(
                     else -> lastValidBearing
                 }
                 lastValidBearing = targetBearing
+                hasInitialBearing = true
                 if (loc != null) {
                     animateCameraToLocation(loc.latitude, loc.longitude, bearing = targetBearing)
                 } else {
@@ -292,15 +317,26 @@ fun HomeScreen(
     LaunchedEffect(uiState.currentLocation, isFollowingUser, isCourseUp) {
         uiState.currentLocation?.let { location ->
             if (location.hasBearing() && location.speed > 0.5f) {
-                lastValidBearing = TripAnalytics.smoothBearingDegrees(
-                    current = lastValidBearing,
-                    target = location.bearing.toDouble(),
-                    alpha = 0.35
-                )
+                val rawBearing = location.bearing.toDouble()
+                lastValidBearing = if (!hasInitialBearing) {
+                    hasInitialBearing = true
+                    rawBearing
+                } else {
+                    TripAnalytics.smoothBearingDegrees(
+                        current = lastValidBearing,
+                        target = rawBearing,
+                        alpha = 0.35
+                    )
+                }
             }
             if (isFollowingUser) {
                 val targetBearing = if (isCourseUp) lastValidBearing else null
-                animateCameraToLocation(location.latitude, location.longitude, bearing = targetBearing)
+                animateCameraToLocation(
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    zoom = null,
+                    bearing = targetBearing
+                )
             }
         }
     }
@@ -368,14 +404,19 @@ fun HomeScreen(
         }
     }
 
-    // Lifecycle-scoped foreground GPS updates (no foreground service / notification while browsing)
-    DisposableEffect(lifecycleOwner, isLocationPermissionGranted) {
+    // Lifecycle-scoped foreground GPS updates (re-checks permission on ON_RESUME; skips redundant fix while recording)
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    if (isLocationPermissionGranted) {
+                    val granted = checkLocationPermission()
+                    isLocationPermissionGranted = granted
+                    if (granted) {
                         viewModel.startForegroundLocationUpdates()
-                        if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                        if (!uiState.isRecordingSession &&
+                            !uiState.isTracking &&
+                            LocationSettingsHelper.isDeviceLocationEnabled(context)
+                        ) {
                             viewModel.requestImmediateLocationFix()
                             viewModel.triggerPuckRefresh()
                         }
@@ -392,7 +433,10 @@ fun HomeScreen(
             isLocationPermissionGranted
         ) {
             viewModel.startForegroundLocationUpdates()
-            if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+            if (!uiState.isRecordingSession &&
+                !uiState.isTracking &&
+                LocationSettingsHelper.isDeviceLocationEnabled(context)
+            ) {
                 viewModel.requestImmediateLocationFix()
             }
         }
@@ -421,13 +465,13 @@ fun HomeScreen(
         isFollowingUser = true
         viewModel.triggerPuckRefresh()
         viewModel.startForegroundLocationUpdates()
-        viewModel.requestImmediateLocationFix()
+        viewModel.requestImmediateLocationFix(force = true)
         uiState.currentLocation?.let { location ->
-            animateCameraToLocation(location.latitude, location.longitude)
+            animateCameraToLocation(location.latitude, location.longitude, zoom = 15.5)
         }
     }
 
-    val isLightMap = currentMapStyle == Style.LIGHT
+    val isLightMap = currentMapStyle == Style.LIGHT || currentMapStyle == Style.STANDARD
     LaunchedEffect(isLightMap) {
         onMapLightModeChanged(isLightMap)
     }
@@ -435,7 +479,8 @@ fun HomeScreen(
     val glassModifier = Modifier.floatingGlass(hazeState = hazeState, palette = palette)
 
     val modeNames = listOf("Walk", "Bike", "Car")
-    val currentModeName = modeNames.getOrElse(transportModeIndex) { "Walk" }
+    val selectedModeName = modeNames.getOrElse(transportModeIndex) { "Walk" }
+    val activeModeName = if (uiState.isRecordingSession) uiState.recordingTransportMode else selectedModeName
     val gpsQuality = classifyGpsQuality(uiState.isGpsAvailable, uiState.gpsAccuracyMeters)
 
     Box(
@@ -473,7 +518,26 @@ fun HomeScreen(
                         override fun onRotate(detector: RotateGestureDetector) {}
                         override fun onRotateEnd(detector: RotateGestureDetector) {}
                     })
-                } catch (_: Throwable) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Map gesture/ornament setup failed", e)
+                }
+
+                // Re-attach live route layers whenever any new style finishes loading (avoids style-switch race)
+                val styleLoadedSub = mapView.mapboxMap.subscribeStyleLoaded {
+                    mapView.mapboxMap.getStyle { style ->
+                        attachLiveRouteLayers(style, latestLiveRoutePoints)
+                    }
+                }
+                mapView.mapboxMap.getStyle { style ->
+                    attachLiveRouteLayers(style, latestLiveRoutePoints)
+                }
+
+                try {
+                    awaitCancellation()
+                } finally {
+                    styleLoadedSub.cancel()
                 }
             }
 
@@ -504,42 +568,10 @@ fun HomeScreen(
                             }
                         }
                     }
-                } catch (_: Throwable) {
-                }
-            }
-
-            // Initialize / rebuild live recording trail layers whenever style changes
-            MapEffect(currentMapStyle) { mapView ->
-                mapView.mapboxMap.getStyle { style ->
-                    try {
-                        listOf(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_CASING_LAYER_ID)
-                            .forEach { if (style.styleLayerExists(it)) style.removeStyleLayer(it) }
-                        if (style.styleSourceExists(LIVE_ROUTE_SOURCE_ID)) {
-                            style.removeStyleSource(LIVE_ROUTE_SOURCE_ID)
-                        }
-                        style.addSource(
-                            geoJsonSource(LIVE_ROUTE_SOURCE_ID) {
-                                featureCollection(buildLiveRouteFeatures(uiState.liveRoutePoints))
-                            }
-                        )
-                        style.addLayer(
-                            lineLayer(LIVE_ROUTE_CASING_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
-                                lineColor(0xAA000000.toInt())
-                                lineWidth(8.0)
-                                lineCap(LineCap.ROUND)
-                                lineJoin(LineJoin.ROUND)
-                            }
-                        )
-                        style.addLayer(
-                            lineLayer(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
-                                lineColor(TripAnalytics.COLOR_GREEN)
-                                lineWidth(4.8)
-                                lineCap(LineCap.ROUND)
-                                lineJoin(LineJoin.ROUND)
-                            }
-                        )
-                    } catch (_: Throwable) {
-                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to update Mapbox location puck", e)
                 }
             }
 
@@ -547,9 +579,14 @@ fun HomeScreen(
             MapEffect(uiState.liveRoutePoints) { mapView ->
                 mapView.mapboxMap.getStyle { style ->
                     try {
-                        style.getSourceAs<GeoJsonSource>(LIVE_ROUTE_SOURCE_ID)
-                            ?.featureCollection(buildLiveRouteFeatures(uiState.liveRoutePoints))
-                    } catch (_: Throwable) {
+                        val source = style.getSourceAs<GeoJsonSource>(LIVE_ROUTE_SOURCE_ID)
+                        if (source != null) {
+                            source.featureCollection(buildLiveRouteFeatures(uiState.liveRoutePoints))
+                        } else {
+                            attachLiveRouteLayers(style, uiState.liveRoutePoints)
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to update live route GeoJSON", e)
                     }
                 }
             }
@@ -752,12 +789,14 @@ fun HomeScreen(
                             .clickable {
                                 if (!isLocationPermissionGranted) {
                                     onMyPositionClick()
+                                } else if (!LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                                    promptEnableDeviceLocation()
                                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
-                                    pendingRecordingMode = currentModeName
+                                    pendingRecordingMode = selectedModeName
                                     showBackgroundLocationRationale = true
                                 } else {
                                     maybeRequestNotificationPermission()
-                                    viewModel.startRecording(currentModeName)
+                                    viewModel.startRecording(selectedModeName)
                                 }
                             }
                             .padding(horizontal = 24.dp),
@@ -778,161 +817,14 @@ fun HomeScreen(
                         )
                     }
                 } else {
-                // Active / Paused Recording HUD Card
-                val speedKmH = uiState.speedKmH?.toDouble() ?: 0.0
-                val thirdMetricLabel = if (transportModeIndex == 0) "Pace" else "Speed"
-                val thirdMetricValue = if (transportModeIndex == 0) {
-                    TripAnalytics.formatPaceMinPerKm(speedKmH)
-                } else {
-                    "${uiState.speedKmH ?: 0} km/h"
+                    ActiveRecordingHudCard(
+                        viewModel = viewModel,
+                        activeModeName = activeModeName,
+                        palette = palette,
+                        glassModifier = glassModifier,
+                        onRequestStop = { showStopConfirmDialog = true }
+                    )
                 }
-                val altText = if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
-                    "${uiState.altitudeMeters!!.toInt()} m"
-                } else {
-                    "--"
-                }
-
-                val infiniteTransition = rememberInfiniteTransition(label = "recPulse")
-                val pulseAlpha by infiniteTransition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = 0.25f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 700),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "pulseAlpha"
-                )
-
-                val hudShape = RoundedCornerShape(22.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(elevation = 10.dp, shape = hudShape, spotColor = palette.shadowColor)
-                        .clip(hudShape)
-                        .then(glassModifier)
-                        .border(
-                            width = 1.dp,
-                            color = palette.border,
-                            shape = hudShape
-                        )
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Status row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .alpha(if (uiState.isPaused) 1f else pulseAlpha)
-                                    .clip(CircleShape)
-                                    .background(if (uiState.isPaused) AccentAmber else AccentRed)
-                            )
-                            Text(
-                                text = if (uiState.isPaused) "Paused • $currentModeName" else "Recording • $currentModeName",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.contentPrimary
-                            )
-                        }
-                        Text(
-                            text = "Alt $altText",
-                            fontSize = 11.sp,
-                            color = palette.contentSecondary
-                        )
-                    }
-
-                    // 3-Stat Live Metrics
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        HudMetric(
-                            label = "Duration",
-                            value = formatDuration(uiState.recordingDurationSeconds, alwaysShowHours = true),
-                            palette = palette,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HudMetric(
-                            label = "Distance",
-                            value = String.format(Locale.US, "%.2f km", uiState.recordingDistanceMeters / 1000.0),
-                            palette = palette,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HudMetric(
-                            label = thirdMetricLabel,
-                            value = thirdMetricValue,
-                            palette = palette,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    // Pause/Resume + Stop actions
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(percent = 50))
-                                .background(palette.activePill)
-                                .clickable {
-                                    if (uiState.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
-                                }
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                contentDescription = if (uiState.isPaused) "Resume" else "Pause",
-                                tint = palette.contentPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (uiState.isPaused) "Resume" else "Pause",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.contentPrimary
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(percent = 50))
-                                .background(AccentRed.copy(alpha = 0.90f))
-                                .clickable { showStopConfirmDialog = true }
-                                .padding(vertical = 10.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop trip",
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Stop",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            }
         }
         }
 
@@ -1025,7 +917,7 @@ fun HomeScreen(
                 },
                 text = {
                     Text(
-                        text = "Stop recording this $currentModeName trip and save it to Trips?",
+                        text = "Stop recording this $activeModeName trip and save it to Trips?",
                         color = Color.White.copy(alpha = 0.75f)
                     )
                 },
@@ -1095,6 +987,39 @@ fun HomeScreen(
                 }
             )
         }
+    }
+}
+
+private fun attachLiveRouteLayers(style: Style, points: List<Pair<Double, Double>>) {
+    try {
+        listOf(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_CASING_LAYER_ID)
+            .forEach { if (style.styleLayerExists(it)) style.removeStyleLayer(it) }
+        if (style.styleSourceExists(LIVE_ROUTE_SOURCE_ID)) {
+            style.removeStyleSource(LIVE_ROUTE_SOURCE_ID)
+        }
+        style.addSource(
+            geoJsonSource(LIVE_ROUTE_SOURCE_ID) {
+                featureCollection(buildLiveRouteFeatures(points))
+            }
+        )
+        style.addLayer(
+            lineLayer(LIVE_ROUTE_CASING_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
+                lineColor(0xAA000000.toInt())
+                lineWidth(8.0)
+                lineCap(LineCap.ROUND)
+                lineJoin(LineJoin.ROUND)
+            }
+        )
+        style.addLayer(
+            lineLayer(LIVE_ROUTE_LINE_LAYER_ID, LIVE_ROUTE_SOURCE_ID) {
+                lineColor(TripAnalytics.COLOR_GREEN)
+                lineWidth(4.8)
+                lineCap(LineCap.ROUND)
+                lineJoin(LineJoin.ROUND)
+            }
+        )
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to attach live route layers", e)
     }
 }
 
@@ -1194,6 +1119,169 @@ private fun ModeChipSelector(
 }
 
 @Composable
+private fun ActiveRecordingHudCard(
+    viewModel: LocationViewModel,
+    activeModeName: String,
+    palette: FloatingChromePalette,
+    glassModifier: Modifier,
+    onRequestStop: () -> Unit
+) {
+    // Scoped collection keeps the 1-second timer tick from recomposing unrelated map controls.
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val speedKmH = state.speedKmH?.toDouble() ?: 0.0
+    val isWalkMode = activeModeName == "Walk"
+    val thirdMetricLabel = if (isWalkMode) "Pace" else "Speed"
+    val thirdMetricValue = if (isWalkMode) {
+        TripAnalytics.formatPaceMinPerKm(speedKmH)
+    } else {
+        "${state.speedKmH ?: 0} km/h"
+    }
+    val altText = if (state.altitudeMeters != null && state.altitudeMeters != 0.0) {
+        "${state.altitudeMeters!!.toInt()} m"
+    } else {
+        "--"
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "recPulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+
+    val hudShape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .shadow(elevation = 10.dp, shape = hudShape, spotColor = palette.shadowColor)
+            .clip(hudShape)
+            .then(glassModifier)
+            .border(
+                width = 1.dp,
+                color = palette.border,
+                shape = hudShape
+            )
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .alpha(if (state.isPaused) 1f else pulseAlpha)
+                        .clip(CircleShape)
+                        .background(if (state.isPaused) AccentAmber else AccentRed)
+                )
+                Text(
+                    text = if (state.isPaused) "Paused • $activeModeName" else "Recording • $activeModeName",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.contentPrimary
+                )
+            }
+            Text(
+                text = "Alt $altText",
+                fontSize = 11.sp,
+                color = palette.contentSecondary
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            HudMetric(
+                label = "Duration",
+                value = formatDuration(state.recordingDurationSeconds, alwaysShowHours = true),
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+            HudMetric(
+                label = "Distance",
+                value = String.format(Locale.US, "%.2f km", state.recordingDistanceMeters / 1000.0),
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+            HudMetric(
+                label = thirdMetricLabel,
+                value = thirdMetricValue,
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(palette.activePill)
+                    .clickable {
+                        if (state.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
+                    }
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    contentDescription = if (state.isPaused) "Resume" else "Pause",
+                    tint = palette.contentPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (state.isPaused) "Resume" else "Pause",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.contentPrimary
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(AccentRed.copy(alpha = 0.90f))
+                    .clickable(onClick = onRequestStop)
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Stop,
+                    contentDescription = "Stop trip",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Stop",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FloatingCircleIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -1201,28 +1289,22 @@ private fun FloatingCircleIconButton(
     palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
-    // 44.dp unclipped touch target around a crisp 40.dp glass circle (avoids nested clip hiding Haze/border)
+    // Single flattened glass circle matching GpsStatusPill and ModeChipSelector
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(40.dp)
+            .clip(CircleShape)
+            .then(glassModifier)
+            .border(1.dp, palette.border, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .then(glassModifier)
-                .border(1.dp, palette.border, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = palette.contentPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = palette.contentPrimary,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

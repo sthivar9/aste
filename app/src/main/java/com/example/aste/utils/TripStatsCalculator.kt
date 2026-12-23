@@ -27,7 +27,7 @@ data class ProjectedPoint(
 object TripStatsCalculator {
     const val MAX_ACCURACY_METERS = 25f
     const val MIN_DISTANCE_DELTA_METERS = 2.0
-    const val MIN_ELEVATION_GAIN_METERS = 1.5
+    const val MIN_ELEVATION_GAIN_METERS = AltitudeFilter.MIN_FILTERED_ELEVATION_GAIN_METERS
     private const val EARTH_RADIUS_METERS = 6_371_000.0
 
     /**
@@ -61,12 +61,43 @@ object TripStatsCalculator {
         return distKm / durationHours
     }
 
+    /** Maximum plausible speed (km/h) per transport mode to reject GPS teleport/jump outliers. */
+    fun maxPlausibleSpeedKmH(mode: String): Double = when (mode) {
+        "Walk" -> 25.0
+        "Bike" -> 80.0
+        "Car" -> 220.0
+        else -> 220.0
+    }
+
+    /**
+     * Timestamp-aware movement plausibility check that rejects implausible GPS jumps
+     * even when reported horizontal accuracy is <= [MAX_ACCURACY_METERS].
+     */
+    fun isPlausibleMovement(
+        deltaDistanceMeters: Double,
+        deltaTimeMillis: Long,
+        reportedSpeedKmH: Double,
+        mode: String
+    ): Boolean {
+        val maxSpeed = maxPlausibleSpeedKmH(mode)
+        if (!deltaDistanceMeters.isFinite() || deltaDistanceMeters < 0.0) return false
+        if (reportedSpeedKmH > maxSpeed) return false
+        if (deltaTimeMillis <= 0L) return deltaDistanceMeters <= 10.0
+        val impliedSpeedKmH = (deltaDistanceMeters / 1000.0) / (deltaTimeMillis / 3_600_000.0)
+        return impliedSpeedKmH <= maxSpeed
+    }
+
     /**
      * Recomputes trip statistics from persisted track points (used for crash recovery).
+     * Rejects implausible GPS jumps and subtracts persisted paused duration when provided.
      */
     fun computeStatsFromPoints(
         points: List<TrackPointEntity>,
-        startTimeMillis: Long
+        startTimeMillis: Long,
+        pausedDurationMillis: Long = 0L,
+        isPaused: Boolean = false,
+        pauseStartMillis: Long = 0L,
+        transportMode: String = "Car"
     ): ComputedTripStats {
         if (points.isEmpty()) {
             return ComputedTripStats(
@@ -82,6 +113,7 @@ object TripStatsCalculator {
         }
 
         val sorted = points.sortedBy { it.timestampMillis }
+        val maxModeSpeed = maxPlausibleSpeedKmH(transportMode)
         var totalDistance = 0.0
         var maxSpeed = 0.0
         var minAlt = Double.MAX_VALUE
@@ -90,7 +122,9 @@ object TripStatsCalculator {
         var lastValidAlt: Double? = null
 
         val first = sorted.first()
-        if (first.speedKmH > maxSpeed) maxSpeed = first.speedKmH
+        if (first.speedKmH in 0.0..maxModeSpeed && first.speedKmH > maxSpeed) {
+            maxSpeed = first.speedKmH
+        }
         if (first.altitudeMeters != 0.0) {
             minAlt = first.altitudeMeters
             maxAlt = first.altitudeMeters
@@ -104,6 +138,11 @@ object TripStatsCalculator {
                 lastPosPoint.latitude, lastPosPoint.longitude,
                 curr.latitude, curr.longitude
             )
+            val deltaTimeMs = curr.timestampMillis - lastPosPoint.timestampMillis
+            if (!isPlausibleMovement(deltaDist, deltaTimeMs, curr.speedKmH, transportMode)) {
+                continue
+            }
+
             if (deltaDist >= MIN_DISTANCE_DELTA_METERS) {
                 totalDistance += deltaDist
                 lastPosPoint = curr
@@ -128,7 +167,14 @@ object TripStatsCalculator {
         }
 
         val endTimeMillis = sorted.last().timestampMillis.coerceAtLeast(startTimeMillis)
-        val durationSeconds = ((endTimeMillis - startTimeMillis) / 1000L).coerceAtLeast(0L)
+        val extraPause = if (isPaused && pauseStartMillis > 0L) {
+            (endTimeMillis - pauseStartMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        val activeMillis = (endTimeMillis - startTimeMillis - pausedDurationMillis.coerceAtLeast(0L) - extraPause)
+            .coerceAtLeast(0L)
+        val durationSeconds = activeMillis / 1000L
         val avgSpeed = computeAverageSpeedKmH(totalDistance, durationSeconds)
 
         return ComputedTripStats(

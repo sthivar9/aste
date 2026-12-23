@@ -3,6 +3,7 @@ package com.example.aste
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.utils.TripStatsCalculator
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,5 +96,61 @@ class TripStatsCalculatorTest {
         assertEquals(1, projected.size)
         assertEquals(100f, projected[0].x, 0.01f)
         assertEquals(100f, projected[0].y, 0.01f)
+    }
+
+    @Test
+    fun isPlausibleMovement_rejectsImplausibleJumpsPerMode() {
+        // Walk: 500m in 2s (~900 km/h) -> rejected
+        assertFalse(TripStatsCalculator.isPlausibleMovement(500.0, 2_000L, 5.0, "Walk"))
+        // Walk: reported 40 km/h -> rejected (>25 km/h max)
+        assertFalse(TripStatsCalculator.isPlausibleMovement(5.0, 2_000L, 40.0, "Walk"))
+        // Walk: 3m in 2s (~5.4 km/h) -> accepted
+        assertTrue(TripStatsCalculator.isPlausibleMovement(3.0, 2_000L, 5.4, "Walk"))
+        // Bike: 25m in 2s (~45 km/h) -> accepted
+        assertTrue(TripStatsCalculator.isPlausibleMovement(25.0, 2_000L, 45.0, "Bike"))
+        // Car: 100m in 2s (~180 km/h) -> accepted, 300m in 2s (~540 km/h) -> rejected
+        assertTrue(TripStatsCalculator.isPlausibleMovement(100.0, 2_000L, 180.0, "Car"))
+        assertFalse(TripStatsCalculator.isPlausibleMovement(300.0, 2_000L, 180.0, "Car"))
+    }
+
+    @Test
+    fun computeStatsFromPoints_rejectsWalkOutlierJump() {
+        val start = 1_000_000L
+        val points = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = start, latitude = 37.7749, longitude = -122.4194, altitudeMeters = 50.0, speedKmH = 5.0),
+            // Implausible jump ~1.1 km north in 2 seconds
+            TrackPointEntity(sessionId = 1, timestampMillis = start + 2_000L, latitude = 37.7849, longitude = -122.4194, altitudeMeters = 190.0, speedKmH = 396.0),
+            // Realistic continuation ~3m north after 4s
+            TrackPointEntity(sessionId = 1, timestampMillis = start + 4_000L, latitude = 37.77493, longitude = -122.4194, altitudeMeters = 50.5, speedKmH = 5.2)
+        )
+
+        val stats = TripStatsCalculator.computeStatsFromPoints(
+            points = points,
+            startTimeMillis = start,
+            transportMode = "Walk"
+        )
+        assertTrue("Expected outlier jump to be rejected (<20m), got ${stats.distanceMeters}", stats.distanceMeters < 20.0)
+        assertTrue("Expected max speed without outlier (<10 km/h), got ${stats.maxSpeedKmH}", stats.maxSpeedKmH < 10.0)
+        assertEquals(50.5, stats.maxElevationMeters, 0.01)
+    }
+
+    @Test
+    fun computeStatsFromPoints_subtractsPausedDurationOnCrashRecovery() {
+        val start = 1_000_000L
+        val points = listOf(
+            TrackPointEntity(sessionId = 1, timestampMillis = start, latitude = 37.7749, longitude = -122.4194, altitudeMeters = 50.0, speedKmH = 10.0),
+            // Last recorded point 20 min after start, with 5 min previously paused
+            TrackPointEntity(sessionId = 1, timestampMillis = start + 1_200_000L, latitude = 37.7849, longitude = -122.4194, altitudeMeters = 50.0, speedKmH = 10.0)
+        )
+        val stats = TripStatsCalculator.computeStatsFromPoints(
+            points = points,
+            startTimeMillis = start,
+            pausedDurationMillis = 300_000L,
+            isPaused = false,
+            pauseStartMillis = 0L,
+            transportMode = "Bike"
+        )
+        // 20 min - 5 min = 15 min = 900s
+        assertEquals(900L, stats.durationSeconds)
     }
 }

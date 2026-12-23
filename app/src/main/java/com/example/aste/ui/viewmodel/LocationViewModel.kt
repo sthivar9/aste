@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -32,6 +33,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -98,6 +101,23 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
                 LocationRepository.updateNetworkAvailability(isOnline)
             }
         }
+        // Single-owner handoff: foreground service owns GPS while tracking/recording;
+        // ViewModel owns lightweight idle updates only when the service is stopped.
+        viewModelScope.launch {
+            uiState
+                .map { it.isTracking || it.isRecordingSession }
+                .distinctUntilChanged()
+                .collect { serviceOwnsGps ->
+                    if (serviceOwnsGps) {
+                        unregisterForegroundLocationCallback()
+                    } else if (isAppInForeground &&
+                        hasLocationPermission() &&
+                        LocationSettingsHelper.isDeviceLocationEnabled(application)
+                    ) {
+                        registerForegroundLocationCallback()
+                    }
+                }
+        }
         viewModelScope.launch {
             LocationSettingsHelper.observeLocationEnabled(application).collect { enabled ->
                 val wasDisabled = lastLocationEnabledState == false
@@ -106,15 +126,22 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
                 if (!enabled) {
                     unregisterForegroundLocationCallback()
-                } else if (isAppInForeground && hasLocationPermission()) {
+                } else if (isAppInForeground && hasLocationPermission() && !isServiceOwningLocation()) {
                     registerForegroundLocationCallback()
                     if (wasDisabled) {
-                        requestImmediateLocationFix()
+                        requestImmediateLocationFix(force = true)
                         triggerPuckRefresh()
                     }
+                } else if (enabled && wasDisabled && isAppInForeground) {
+                    triggerPuckRefresh()
                 }
             }
         }
+    }
+
+    private fun isServiceOwningLocation(): Boolean {
+        val state = uiState.value
+        return state.isTracking || state.isRecordingSession
     }
 
     private fun hasLocationPermission(): Boolean {
@@ -139,6 +166,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             unregisterForegroundLocationCallback()
             return
         }
+        if (isServiceOwningLocation()) {
+            unregisterForegroundLocationCallback()
+            return
+        }
         registerForegroundLocationCallback()
     }
 
@@ -153,17 +184,17 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     @SuppressLint("MissingPermission")
     private fun registerForegroundLocationCallback() {
-        if (!hasLocationPermission()) return
+        if (!hasLocationPermission() || isServiceOwningLocation()) return
         try {
             fusedLocationClient.removeLocationUpdates(foregroundLocationCallback)
-            val intervalMs = uiState.value.powerMode.intervalMs
-            val priority = if (intervalMs >= 30_000L) {
-                Priority.PRIORITY_BALANCED_POWER_ACCURACY
-            } else {
-                Priority.PRIORITY_HIGH_ACCURACY
-            }
-            val request = LocationRequest.Builder(priority, intervalMs)
-                .setMinUpdateIntervalMillis(intervalMs / 2)
+            // Lightweight idle profile while browsing the map (not recording)
+            val request = LocationRequest.Builder(
+                Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                IDLE_INTERVAL_MS
+            )
+                .setMinUpdateIntervalMillis(IDLE_MIN_INTERVAL_MS)
+                .setMinUpdateDistanceMeters(IDLE_MIN_DISTANCE_METERS)
+                .setWaitForAccurateLocation(false)
                 .build()
             fusedLocationClient.requestLocationUpdates(
                 request,
@@ -192,11 +223,17 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     }
 
     @SuppressLint("MissingPermission")
-    fun requestImmediateLocationFix() {
+    fun requestImmediateLocationFix(force: Boolean = false) {
         if (!hasLocationPermission()) return
+        if (isServiceOwningLocation()) return
         val ctx = getApplication<Application>()
         if (!LocationSettingsHelper.isDeviceLocationEnabled(ctx)) {
             LocationRepository.updateGpsAvailability(false)
+            return
+        }
+
+        val current = LocationRepository.uiState.value.currentLocation
+        if (!force && current != null && isLocationFresh(current)) {
             return
         }
 
@@ -224,6 +261,16 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun isLocationFresh(location: android.location.Location): Boolean {
+        val elapsedNanos = location.elapsedRealtimeNanos
+        if (elapsedNanos > 0L) {
+            val ageMs = (SystemClock.elapsedRealtimeNanos() - elapsedNanos) / 1_000_000L
+            return ageMs in 0..IMMEDIATE_FIX_FRESH_THRESHOLD_MS
+        }
+        val ageMs = System.currentTimeMillis() - location.time
+        return ageMs in 0..IMMEDIATE_FIX_FRESH_THRESHOLD_MS
+    }
+
     override fun onCleared() {
         unregisterForegroundLocationCallback()
         super.onCleared()
@@ -243,8 +290,9 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     fun setGpsPowerMode(powerMode: GpsPowerMode) {
         LocationRepository.updatePowerMode(powerMode)
-        if (isAppInForeground) startForegroundLocationUpdates()
-        if (uiState.value.isRecordingSession) startTrackingService()
+        if (uiState.value.isRecordingSession || uiState.value.isTracking) {
+            startTrackingService()
+        }
     }
 
     fun togglePulsingPuck(enabled: Boolean) {
@@ -252,6 +300,8 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startRecording(mode: String) {
+        // Hand ownership to the foreground service before starting recording updates.
+        unregisterForegroundLocationCallback()
         LocationRepository.startRecording(mode)
         startTrackingService()
     }
@@ -310,6 +360,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         private const val TAG = "LocationViewModel"
+        private const val IDLE_INTERVAL_MS = 10_000L
+        private const val IDLE_MIN_INTERVAL_MS = 5_000L
+        private const val IDLE_MIN_DISTANCE_METERS = 5f
+        private const val IMMEDIATE_FIX_FRESH_THRESHOLD_MS = 15_000L
         private const val PROFILE_PREFS_NAME = "profile_prefs"
         private const val KEY_PROFILE_NAME = "display_name"
         private const val KEY_WEEKLY_GOAL_KM = "weekly_goal_km"

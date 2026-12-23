@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.R
 import com.example.aste.data.db.entity.RideSessionEntity
@@ -77,9 +78,9 @@ fun ProfileScreen(
     onStartTripClick: () -> Unit = {},
     onOpenSettings: () -> Unit = {}
 ) {
-    val sessions by viewModel.sessions.collectAsState()
-    val profileName by viewModel.profileName.collectAsState()
-    val weeklyGoalKm by viewModel.weeklyGoalKm.collectAsState()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val profileName by viewModel.profileName.collectAsStateWithLifecycle()
+    val weeklyGoalKm by viewModel.weeklyGoalKm.collectAsStateWithLifecycle()
 
     var timeFilterName by rememberSaveable { mutableStateOf(ProfileTimeFilter.ALL.name) }
     // Default to ALL so Walk, Bike, AND Car trips are immediately reflected in stats & PRs.

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.navigation.BottomNavItem
@@ -46,8 +47,8 @@ fun MainScreen(
     viewModel: LocationViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val uiState by viewModel.uiState.collectAsState()
-    val sessions by viewModel.sessions.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var selectedItemName by rememberSaveable { mutableStateOf(BottomNavItem.HOME.name) }

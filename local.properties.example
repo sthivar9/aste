@@ -1,0 +1,5 @@
+# Copy this file to local.properties and fill in your own values.
+# local.properties is gitignored and must never be committed.
+
+sdk.dir=/path/to/Android/Sdk
+MAPBOX_ACCESS_TOKEN=pk.your_mapbox_public_token_here

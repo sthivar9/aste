@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.utils.EnrichedTrackPoint
+import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.TripPeaks
 import com.example.aste.utils.formatDuration
 import java.util.Locale
@@ -66,6 +67,9 @@ fun CombinedSpeedAltitudeGraph(
     val rawSpeeds = remember(points) { points.map { it.effectiveSpeedKmH.toFloat() } }
     val displaySpeeds = remember(rawSpeeds) { smoothSeries(rawSpeeds, window = 3) }
     val altitudes = remember(points) { points.map { it.point.altitudeMeters.toFloat() } }
+    val drawIndices = remember(points.size) { TripAnalytics.downsampleIndices(points.size, maxPoints = 260) }
+    val chartAltitudes = remember(altitudes, drawIndices) { drawIndices.map { altitudes[it] } }
+    val chartSpeeds = remember(displaySpeeds, drawIndices) { drawIndices.map { displaySpeeds[it] } }
 
     val speedAxis = remember(displaySpeeds) {
         computeNiceScale(
@@ -200,6 +204,7 @@ fun CombinedSpeedAltitudeGraph(
                     val width = size.width
                     val height = size.height
                     val stepX = width / (points.size - 1)
+                    val sampledStepX = width / (drawIndices.size - 1).coerceAtLeast(1)
                     val gridRows = 4
 
                     // Horizontal subtle grid lines
@@ -228,14 +233,14 @@ fun CombinedSpeedAltitudeGraph(
                         strokeWidth = 1.dp.toPx()
                     )
 
-                    // Left-to-right animated clip reveal for curves
+                    // Left-to-right animated clip reveal for curves (downsampled for long trips)
                     clipRect(right = width * revealProgress.value) {
                         if (hasElevation) {
                             drawSeries(
-                                values = altitudes,
+                                values = chartAltitudes,
                                 minY = altAxis.min,
                                 maxY = altAxis.max,
-                                stepX = stepX,
+                                stepX = sampledStepX,
                                 height = height,
                                 strokeColor = AltitudeLineColor,
                                 fillColor = AltitudeFillColor
@@ -243,10 +248,10 @@ fun CombinedSpeedAltitudeGraph(
                         }
 
                         drawSeries(
-                            values = displaySpeeds,
+                            values = chartSpeeds,
                             minY = speedAxis.min,
                             maxY = speedAxis.max,
-                            stepX = stepX,
+                            stepX = sampledStepX,
                             height = height,
                             strokeColor = SpeedLineColor,
                             fillColor = SpeedFillColor

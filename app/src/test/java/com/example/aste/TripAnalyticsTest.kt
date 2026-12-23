@@ -209,4 +209,16 @@ class TripAnalyticsTest {
         val replayBearing = TripAnalytics.computeRouteDirectionBearing(enriched, replayMid)
         assertEquals(90.0, replayBearing, 5.0)
     }
+
+    @Test
+    fun downsampleIndices_preservesEndpointsAndCapsSize() {
+        assertEquals(emptyList<Int>(), TripAnalytics.downsampleIndices(0, 260))
+        assertEquals(listOf(0, 1, 2, 3, 4), TripAnalytics.downsampleIndices(5, 260))
+
+        val sampled = TripAnalytics.downsampleIndices(7200, maxPoints = 260)
+        assertEquals(260, sampled.size)
+        assertEquals(0, sampled.first())
+        assertEquals(7199, sampled.last())
+        assertTrue("Expected strictly increasing indices", sampled.zipWithNext().all { (a, b) -> b > a })
+    }
 }

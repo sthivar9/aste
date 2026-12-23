@@ -23,6 +23,9 @@ data class TrackPointEntity(
     val timestampMillis: Long,
     val latitude: Double,
     val longitude: Double,
+    /** Filtered / smoothed altitude used for graphs, analytics, and elevation gain. */
     val altitudeMeters: Double,
-    val speedKmH: Double
+    val speedKmH: Double,
+    /** Unfiltered GPS altitude retained for debugging and comparison (null for legacy v1/v2 rows). */
+    val rawAltitudeMeters: Double? = null
 )

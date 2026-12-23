@@ -55,6 +55,7 @@ class LocationTrackingService : Service() {
     private var isTrackingStarted = false
     private var currentIntervalMs = 2000L
     private var isProviderReceiverRegistered = false
+    private var isLocationUpdatesPaused = false
     private var lastNotificationSignature: String = ""
 
     private val locationProviderReceiver = object : BroadcastReceiver() {
@@ -67,7 +68,7 @@ class LocationTrackingService : Service() {
             }
             val enabled = LocationSettingsHelper.isDeviceLocationEnabled(this@LocationTrackingService)
             LocationRepository.updateGpsAvailability(enabled)
-            if (enabled && isTrackingStarted && hasLocationPermission()) {
+            if (enabled && isTrackingStarted && hasLocationPermission() && !LocationRepository.uiState.value.isPaused) {
                 Log.i(TAG, "Device location re-enabled during tracking — re-registering updates")
                 registerFusedLocationUpdates(currentIntervalMs)
             }
@@ -106,8 +107,16 @@ class LocationTrackingService : Service() {
         when (intent.action) {
             ACTION_START -> startTracking(intervalMs)
             ACTION_STOP -> stopTracking()
-            ACTION_PAUSE -> LocationRepository.pauseRecording()
-            ACTION_RESUME -> LocationRepository.resumeRecording()
+            ACTION_PAUSE -> {
+                LocationRepository.pauseRecording()
+                pauseFusedLocationUpdates()
+            }
+            ACTION_RESUME -> {
+                LocationRepository.resumeRecording()
+                if (isTrackingStarted && LocationSettingsHelper.isDeviceLocationEnabled(this)) {
+                    registerFusedLocationUpdates(currentIntervalMs)
+                }
+            }
             ACTION_STOP_RECORDING -> {
                 if (LocationRepository.uiState.value.isRecordingSession) {
                     LocationRepository.stopRecordingAndSave(this) {
@@ -161,7 +170,12 @@ class LocationTrackingService : Service() {
             currentIntervalMs = intervalMs
             LocationRepository.updateGpsAvailability(LocationSettingsHelper.isDeviceLocationEnabled(this))
             registerProviderReceiver()
-            registerFusedLocationUpdates(intervalMs)
+            val registered = registerFusedLocationUpdates(intervalMs)
+            if (!registered) {
+                Log.e(TAG, "Location updates failed to register — not reporting tracking active")
+                failAndStop()
+                return
+            }
 
             isTrackingStarted = true
             LocationRepository.updateTrackingStatus(true)
@@ -182,19 +196,36 @@ class LocationTrackingService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerFusedLocationUpdates(intervalMs: Long) {
-        if (!hasLocationPermission()) return
-        try {
+    private fun registerFusedLocationUpdates(intervalMs: Long): Boolean {
+        if (!hasLocationPermission()) return false
+        return try {
             fusedLocationClient.removeLocationUpdates(locationCallback)
 
-            val priority = if (intervalMs >= 30_000L) {
-                Priority.PRIORITY_BALANCED_POWER_ACCURACY
-            } else {
-                Priority.PRIORITY_HIGH_ACCURACY
+            val requestBuilder = when {
+                intervalMs >= 30_000L -> LocationRequest.Builder(
+                    Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                    intervalMs
+                )
+                    .setMinUpdateIntervalMillis(intervalMs / 2)
+                    .setMinUpdateDistanceMeters(10f)
+                    .setMaxUpdateDelayMillis(intervalMs * 2)
+                intervalMs >= 10_000L -> LocationRequest.Builder(
+                    Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                    intervalMs
+                )
+                    .setMinUpdateIntervalMillis(intervalMs / 2)
+                    .setMinUpdateDistanceMeters(5f)
+                    .setMaxUpdateDelayMillis(intervalMs * 2)
+                else -> LocationRequest.Builder(
+                    Priority.PRIORITY_HIGH_ACCURACY,
+                    intervalMs
+                )
+                    .setMinUpdateIntervalMillis((intervalMs * 3) / 4)
+                    .setMinUpdateDistanceMeters(3f)
             }
 
-            val locationRequest = LocationRequest.Builder(priority, intervalMs)
-                .setMinUpdateIntervalMillis(intervalMs / 2)
+            val locationRequest = requestBuilder
+                .setWaitForAccurateLocation(false)
                 .build()
 
             fusedLocationClient.requestLocationUpdates(
@@ -202,10 +233,25 @@ class LocationTrackingService : Service() {
                 locationCallback,
                 locationHandlerThread.looper
             )
+            isLocationUpdatesPaused = false
+            true
         } catch (e: SecurityException) {
             Log.e(TAG, "SecurityException registering location updates", e)
+            false
         } catch (e: Exception) {
             Log.e(TAG, "Failed to register fused location updates", e)
+            false
+        }
+    }
+
+    private fun pauseFusedLocationUpdates() {
+        if (isLocationUpdatesPaused) return
+        try {
+            fusedLocationClient.removeLocationUpdates(locationCallback)
+            isLocationUpdatesPaused = true
+            Log.i(TAG, "Paused GPS updates to save battery while session is paused")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to pause fused location updates", e)
         }
     }
 
@@ -240,6 +286,15 @@ class LocationTrackingService : Service() {
         notificationObserverJob = serviceScope.launch {
             LocationRepository.uiState.collectLatest { state ->
                 if (!isTrackingStarted) return@collectLatest
+                // Keep GPS polling aligned with pause/resume regardless of whether triggered
+                // from the notification action or the in-app HUD button.
+                if (state.isRecordingSession && state.isPaused && !isLocationUpdatesPaused) {
+                    pauseFusedLocationUpdates()
+                } else if (state.isRecordingSession && !state.isPaused && isLocationUpdatesPaused &&
+                    LocationSettingsHelper.isDeviceLocationEnabled(this@LocationTrackingService)
+                ) {
+                    registerFusedLocationUpdates(currentIntervalMs)
+                }
                 val sig = buildSignature(state)
                 if (sig != lastNotificationSignature) {
                     lastNotificationSignature = sig

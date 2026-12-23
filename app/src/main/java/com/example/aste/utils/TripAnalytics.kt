@@ -627,4 +627,27 @@ object TripAnalytics {
         val next = current + shortestAngleDeltaDegrees(current, target) * a
         return ((next % 360.0) + 360.0) % 360.0
     }
+
+    /**
+     * Downsamples a series to at most [maxPoints] representative indices while always preserving
+     * the first and last point so long trips render smoothly at 60 fps.
+     */
+    fun downsampleIndices(totalSize: Int, maxPoints: Int = 260): List<Int> {
+        if (totalSize <= 0) return emptyList()
+        if (maxPoints <= 2) return if (totalSize == 1) listOf(0) else listOf(0, totalSize - 1)
+        if (totalSize <= maxPoints) return (0 until totalSize).toList()
+
+        val result = ArrayList<Int>(maxPoints)
+        val step = (totalSize - 1).toDouble() / (maxPoints - 1).toDouble()
+        for (i in 0 until maxPoints) {
+            val idx = (i * step).roundToInt().coerceIn(0, totalSize - 1)
+            if (result.isEmpty() || result.last() != idx) {
+                result.add(idx)
+            }
+        }
+        if (result.last() != totalSize - 1) {
+            result[result.lastIndex] = totalSize - 1
+        }
+        return result
+    }
 }

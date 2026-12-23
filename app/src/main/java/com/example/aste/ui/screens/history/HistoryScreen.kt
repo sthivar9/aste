@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.R
 import com.example.aste.data.db.entity.RideSessionEntity
@@ -61,7 +62,7 @@ fun HistoryScreen(
     onStartTripClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val sessions by viewModel.sessions.collectAsState()
+    val sessions by viewModel.sessions.collectAsStateWithLifecycle()
 
     var modeFilterName by rememberSaveable { mutableStateOf(TripModeFilter.ALL.name) }
     val modeFilter = remember(modeFilterName) {
