@@ -2,9 +2,10 @@ package com.example.aste.ui.screens
 
 import android.app.Activity
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -14,6 +15,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -159,24 +163,87 @@ fun MainScreen(
                 }
             )
 
-            // Smooth crossfade transitions for Trips and Profile above HomeScreen.
-            // HOME renders nothing here so the live map underneath reveals smoothly on fade-out.
-            Crossfade(
-                targetState = selectedItem,
-                animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-                label = "tabCrossfade"
-            ) { tab ->
-                if (tab != BottomNavItem.HOME) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF0F111A))
-                            .hazeSource(state = hazeState)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {}
-                    ) {
+            // Remember last non-HOME tab so fading back to HOME keeps the exiting screen visible.
+            var lastOverlayTabName by rememberSaveable { mutableStateOf(BottomNavItem.HISTORY.name) }
+            LaunchedEffect(selectedItem) {
+                if (selectedItem != BottomNavItem.HOME) {
+                    lastOverlayTabName = selectedItem.name
+                }
+            }
+            val displayedOverlayTab = if (selectedItem != BottomNavItem.HOME) {
+                selectedItem
+            } else {
+                BottomNavItem.entries.firstOrNull { it.name == lastOverlayTabName } ?: BottomNavItem.HISTORY
+            }
+
+            // HyperOS-style Crossfade easing: quick responsive launch with long silky settle.
+            val hyperOsEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+
+            // Keep the opaque dark backdrop at 100% opacity while switching Trips <-> Profile
+            // so the map underneath (especially Light Mode) never bleeds through.
+            AnimatedVisibility(
+                visible = selectedItem != BottomNavItem.HOME,
+                enter = slideInHorizontally(
+                    animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
+                    initialOffsetX = { fullWidth -> fullWidth / 3 }
+                ) + scaleIn(
+                    initialScale = 0.90f,
+                    animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
+                ) + fadeIn(
+                    animationSpec = tween(durationMillis = 360, easing = hyperOsEase)
+                ),
+                exit = slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 380, easing = hyperOsEase),
+                    targetOffsetX = { fullWidth -> fullWidth / 3 }
+                ) + scaleOut(
+                    targetScale = 0.90f,
+                    animationSpec = tween(durationMillis = 380, easing = hyperOsEase)
+                ) + fadeOut(
+                    animationSpec = tween(durationMillis = 320, easing = hyperOsEase)
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0F111A))
+                        .hazeSource(state = hazeState)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {}
+                ) {
+                    // HyperOS-style Crossfade: outgoing tab recedes (scale down + drift + fade out)
+                    // simultaneously as incoming tab slides/scales in over it.
+                    AnimatedContent(
+                        targetState = displayedOverlayTab,
+                        transitionSpec = {
+                            val forward = targetState.ordinal > initialState.ordinal
+                            val enter = slideInHorizontally(
+                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
+                                initialOffsetX = { fullWidth -> if (forward) fullWidth / 3 else -fullWidth / 3 }
+                            ) + scaleIn(
+                                initialScale = 0.90f,
+                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
+                            ) + fadeIn(
+                                animationSpec = tween(durationMillis = 360, easing = hyperOsEase)
+                            )
+
+                            val exit = slideOutHorizontally(
+                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
+                                targetOffsetX = { fullWidth -> if (forward) -fullWidth / 5 else fullWidth / 5 }
+                            ) + scaleOut(
+                                targetScale = 0.88f,
+                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
+                            ) + fadeOut(
+                                animationSpec = tween(durationMillis = 340, easing = hyperOsEase)
+                            )
+
+                            (enter togetherWith exit).apply {
+                                targetContentZIndex = 1f
+                            }
+                        },
+                        label = "tabHyperOsCrossfade"
+                    ) { tab ->
                         when (tab) {
                             BottomNavItem.HISTORY -> HistoryScreen(
                                 viewModel = viewModel,
