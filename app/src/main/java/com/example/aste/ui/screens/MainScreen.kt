@@ -143,6 +143,7 @@ fun MainScreen(
                 hazeState = hazeState,
                 viewModel = viewModel,
                 transportModeIndex = selectedTransportMode,
+                isActive = selectedItem == BottomNavItem.HOME && !isShowingAnalytics,
                 onSelectTransportMode = { index ->
                     selectedTransportMode = index
                 },
