@@ -41,6 +41,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -75,6 +78,7 @@ fun ProfileScreen(
     modifier: Modifier = Modifier,
     viewModel: LocationViewModel = viewModel(),
     onTripSelected: (RideSessionEntity) -> Unit = {},
+    onTripOriginChanged: (Offset) -> Unit = {},
     onStartTripClick: () -> Unit = {},
     onOpenSettings: () -> Unit = {}
 ) {
@@ -403,6 +407,7 @@ fun ProfileScreen(
                                     PersonalRecordTile(
                                         data = item,
                                         onClick = { onTripSelected(item.session) },
+                                        onOriginCaptured = onTripOriginChanged,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -415,7 +420,8 @@ fun ProfileScreen(
                         records.biggestClimb?.let { climb ->
                             BiggestClimbTile(
                                 session = climb,
-                                onClick = { onTripSelected(climb) }
+                                onClick = { onTripSelected(climb) },
+                                onOriginCaptured = onTripOriginChanged
                             )
                         }
                     }
@@ -1050,15 +1056,23 @@ private fun DistanceTrendCard(bars: List<DailyActivity>) {
 private fun PersonalRecordTile(
     data: PrCardData,
     onClick: () -> Unit,
+    onOriginCaptured: (Offset) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
+            .onGloballyPositioned { tileCoords = it }
             .clip(shape)
             .background(CardSurface)
             .border(1.dp, CardBorder, shape)
-            .clickable(onClick = onClick)
+            .clickable {
+                tileCoords?.takeIf { it.isAttached }?.let { coords ->
+                    onOriginCaptured(coords.boundsInRoot().center)
+                }
+                onClick()
+            }
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1102,16 +1116,24 @@ private fun PersonalRecordTile(
 @Composable
 private fun BiggestClimbTile(
     session: RideSessionEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOriginCaptured: (Offset) -> Unit = {}
 ) {
+    var tileCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val shape = RoundedCornerShape(16.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { tileCoords = it }
             .clip(shape)
             .background(CardSurface)
             .border(1.dp, CardBorder, shape)
-            .clickable(onClick = onClick)
+            .clickable {
+                tileCoords?.takeIf { it.isAttached }?.let { coords ->
+                    onOriginCaptured(coords.boundsInRoot().center)
+                }
+                onClick()
+            }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

@@ -17,6 +17,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,12 +45,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -62,6 +70,7 @@ import com.example.aste.data.model.GpsSignalQuality
 import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.BitChordMenuFrostDark
 import com.example.aste.ui.components.FloatingChromePalette
+import com.example.aste.ui.components.FloatingGlassMenu
 import com.example.aste.ui.components.MapDirectionButton
 import com.example.aste.ui.components.floatingGlass
 import com.example.aste.ui.components.rememberFloatingChromePalette
@@ -106,6 +115,7 @@ import com.mapbox.maps.plugin.scalebar.scalebar
 import kotlin.math.abs
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -488,9 +498,12 @@ fun HomeScreen(
             .fillMaxSize()
             .background(Color(0xFF0F111A))
     ) {
-        // Mapbox map rendered on TextureView so tab switches never flash white or bleed over overlays
+        // Mapbox map rendered on TextureView so tab switches never flash white or bleed over overlays.
+        // Attach hazeSource only to the map so floating glass overlays stay siblings outside the source.
         MapboxMap(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .let { base -> if (hazeState != null) base.hazeSource(state = hazeState) else base },
             composeMapInitOptions = mapInitOptions,
             mapViewportState = mapViewportState,
             style = { MapStyle(currentMapStyle) },
@@ -592,314 +605,281 @@ fun HomeScreen(
             }
         }
 
-        // Subtle top gradient scrim so status-bar icons stay legible over Light & Dark maps
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(110.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (isLightMap) {
-                            listOf(
-                                Color.White.copy(alpha = 0.52f),
-                                Color.White.copy(alpha = 0.14f),
-                                Color.Transparent
-                            )
-                        } else {
-                            listOf(
-                                Color.Black.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.16f),
-                                Color.Transparent
-                            )
-                        }
+        // Floating overlays adapt to compact heights (landscape / split-screen) and respect display cutouts.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isCompactHeight = maxHeight < 480.dp
+            val hasAltitude = uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0
+            val mapButtonSize = if (isCompactHeight) 40.dp else 48.dp
+
+            // Subtle top gradient scrim so status-bar icons stay legible over Light & Dark maps
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isCompactHeight) 64.dp else 110.dp)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (isLightMap) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.52f),
+                                    Color.White.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                )
+                            } else {
+                                listOf(
+                                    Color.Black.copy(alpha = 0.55f),
+                                    Color.Black.copy(alpha = 0.16f),
+                                    Color.Transparent
+                                )
+                            }
+                        )
                     )
-                )
-        )
+            )
 
-        // Minimal floating top controls (replaces old "Home" bar & burger menu)
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                // GPS quality dot pill
-                GpsStatusPill(
-                    quality = gpsQuality,
-                    accuracyMeters = uiState.gpsAccuracyMeters,
-                    palette = palette,
-                    glassModifier = glassModifier
-                )
-
-                // Direct one-tap mode selector (locked while recording)
-                ModeChipSelector(
-                    selectedIndex = transportModeIndex,
-                    enabled = !uiState.isRecordingSession,
-                    onSelect = onSelectTransportMode,
-                    palette = palette,
-                    glassModifier = glassModifier
-                )
-
-                // Quick Map Layers + GPS Settings icon buttons
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FloatingCircleIconButton(
-                        icon = Icons.Default.Layers,
-                        contentDescription = "Map Layers",
-                        onClick = { isLayersSheetOpen = true },
-                        palette = palette,
-                        glassModifier = glassModifier
-                    )
-                    FloatingCircleIconButton(
-                        icon = Icons.Default.Tune,
-                        contentDescription = "Tracking & Power Settings",
-                        onClick = onOpenPowerSettings,
-                        palette = palette,
-                        glassModifier = glassModifier
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = !uiState.isNetworkAvailable) {
-                LiquidGlassStatusBadge(
-                    message = "Offline Mode • Cached map tiles",
-                    iconColor = Color(0xFFFF9800),
-                    palette = palette,
-                    glassModifier = glassModifier
-                )
-            }
-        }
-
-        // Anchored bottom stack: right column (Altitude, Direction, Locate) above centered Start Tracking CTA or Recording HUD
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 100.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            // Right-aligned map controls: Altitude (when available) stacked above Direction & Follow/Recenter
+            // Minimal floating top controls (replaces old "Home" bar & burger menu)
             Column(
-                modifier = Modifier.align(Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                    )
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 6.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .then(glassModifier)
-                            .border(1.dp, palette.border, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "${uiState.altitudeMeters!!.toInt()}",
-                                fontSize = 13.sp,
-                                lineHeight = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.contentPrimary,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "m",
-                                fontSize = 9.sp,
-                                lineHeight = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.contentSecondary,
-                                maxLines = 1
-                            )
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // GPS quality dot pill
+                    GpsStatusPill(
+                        quality = gpsQuality,
+                        accuracyMeters = uiState.gpsAccuracyMeters,
+                        palette = palette,
+                        glassModifier = glassModifier
+                    )
+
+                    // Direct one-tap mode selector (locked while recording)
+                    ModeChipSelector(
+                        selectedIndex = transportModeIndex,
+                        enabled = !uiState.isRecordingSession,
+                        onSelect = onSelectTransportMode,
+                        palette = palette,
+                        glassModifier = glassModifier
+                    )
+
+                    // Quick Map Layers + GPS Settings icon buttons
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FloatingCircleIconButton(
+                            icon = Icons.Default.Layers,
+                            contentDescription = "Map Layers",
+                            onClick = { isLayersSheetOpen = true },
+                            palette = palette,
+                            glassModifier = glassModifier
+                        )
+                        FloatingCircleIconButton(
+                            icon = Icons.Default.Tune,
+                            contentDescription = "Tracking & Power Settings",
+                            onClick = onOpenPowerSettings,
+                            palette = palette,
+                            glassModifier = glassModifier
+                        )
                     }
                 }
 
-                MapDirectionButton(
-                    bearingDegrees = currentMapBearing,
-                    isAlignedToTravelDirection = isCourseUp,
-                    onClick = { onDirectionButtonClick() },
-                    size = 48.dp,
-                    shape = CircleShape,
-                    backgroundModifier = glassModifier,
-                    borderColor = palette.border,
-                    iconColor = palette.contentPrimary,
-                    inactiveIconColor = palette.contentSecondary,
-                    activeFillColor = palette.activePill,
-                    shadowColor = palette.shadowColor,
-                    monochrome = true
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .then(glassModifier)
-                        .background(if (isFollowingUser) palette.activePill else Color.Transparent)
-                        .border(
-                            width = 1.dp,
-                            color = palette.border,
-                            shape = CircleShape
-                        )
-                        .clickable { onMyPositionClick() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (uiState.currentLocation == null) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = palette.contentPrimary,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isFollowingUser) Icons.Default.MyLocation else Icons.Default.LocationSearching,
-                            contentDescription = "Recenter on my location",
-                            tint = if (isFollowingUser) palette.contentPrimary else palette.contentSecondary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                AnimatedVisibility(visible = !uiState.isNetworkAvailable) {
+                    LiquidGlassStatusBadge(
+                        message = "Offline Mode • Cached map tiles",
+                        iconColor = Color(0xFFFF9800),
+                        palette = palette,
+                        glassModifier = glassModifier
+                    )
                 }
             }
 
-            // Bottom Recording HUD (centered Start Tracking pill when idle)
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center
+            // Anchored bottom stack: map action buttons above centered Start Tracking CTA or Recording HUD
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                    )
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = if (isCompactHeight) 68.dp else 100.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 14.dp)
             ) {
-                if (!uiState.isRecordingSession) {
-                    val startPillShape = RoundedCornerShape(percent = 50)
+                if (isCompactHeight) {
+                    // Horizontal row keeps landscape vertical budget small so the HUD never clips Pause/Stop
                     Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(startPillShape)
-                            .then(glassModifier)
-                            .border(1.dp, palette.border, startPillShape)
-                            .clickable {
-                                if (!isLocationPermissionGranted) {
-                                    onMyPositionClick()
-                                } else if (!LocationSettingsHelper.isDeviceLocationEnabled(context)) {
-                                    promptEnableDeviceLocation()
-                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
-                                    pendingRecordingMode = selectedModeName
-                                    showBackgroundLocationRationale = true
-                                } else {
-                                    maybeRequestNotificationPermission()
-                                    viewModel.startRecording(selectedModeName)
-                                }
-                            }
-                            .padding(horizontal = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.align(Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Start Tracking",
-                            tint = palette.contentPrimary,
-                            modifier = Modifier.size(18.dp)
+                        if (!uiState.isRecordingSession && hasAltitude) {
+                            AltitudeCircleBadge(
+                                altitudeMeters = uiState.altitudeMeters!!,
+                                size = mapButtonSize,
+                                palette = palette,
+                                glassModifier = glassModifier
+                            )
+                        }
+
+                        MapDirectionButton(
+                            bearingDegrees = currentMapBearing,
+                            isAlignedToTravelDirection = isCourseUp,
+                            onClick = { onDirectionButtonClick() },
+                            size = mapButtonSize,
+                            shape = CircleShape,
+                            backgroundModifier = glassModifier,
+                            borderColor = palette.border,
+                            iconColor = palette.contentPrimary,
+                            inactiveIconColor = palette.contentSecondary,
+                            activeFillColor = palette.activePill,
+                            shadowColor = palette.shadowColor,
+                            monochrome = true
                         )
-                        Text(
-                            text = "Start Tracking",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.contentPrimary
+
+                        RecenterCircleButton(
+                            isFollowingUser = isFollowingUser,
+                            hasLocation = uiState.currentLocation != null,
+                            size = mapButtonSize,
+                            palette = palette,
+                            glassModifier = glassModifier,
+                            onClick = { onMyPositionClick() }
                         )
                     }
                 } else {
-                    ActiveRecordingHudCard(
-                        viewModel = viewModel,
-                        activeModeName = activeModeName,
-                        palette = palette,
-                        glassModifier = glassModifier,
-                        onRequestStop = { showStopConfirmDialog = true }
-                    )
+                    // Portrait right-aligned column: Altitude (when available) stacked above Direction & Follow/Recenter
+                    Column(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (hasAltitude) {
+                            AltitudeCircleBadge(
+                                altitudeMeters = uiState.altitudeMeters!!,
+                                size = mapButtonSize,
+                                palette = palette,
+                                glassModifier = glassModifier
+                            )
+                        }
+
+                        MapDirectionButton(
+                            bearingDegrees = currentMapBearing,
+                            isAlignedToTravelDirection = isCourseUp,
+                            onClick = { onDirectionButtonClick() },
+                            size = mapButtonSize,
+                            shape = CircleShape,
+                            backgroundModifier = glassModifier,
+                            borderColor = palette.border,
+                            iconColor = palette.contentPrimary,
+                            inactiveIconColor = palette.contentSecondary,
+                            activeFillColor = palette.activePill,
+                            shadowColor = palette.shadowColor,
+                            monochrome = true
+                        )
+
+                        RecenterCircleButton(
+                            isFollowingUser = isFollowingUser,
+                            hasLocation = uiState.currentLocation != null,
+                            size = mapButtonSize,
+                            palette = palette,
+                            glassModifier = glassModifier,
+                            onClick = { onMyPositionClick() }
+                        )
+                    }
                 }
-        }
-        }
 
-        // Map Layers Bottom Sheet
-        if (isLayersSheetOpen) {
-            ModalBottomSheet(
-                onDismissRequest = { isLayersSheetOpen = false },
-                containerColor = BitChordMenuFrostDark.copy(alpha = 0.96f),
-                scrimColor = Color.Black.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 16.dp)
+                // Bottom Recording HUD (centered Start Tracking pill when idle)
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Map Layers",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Select map style layer",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.6f)
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    availableMapLayers.forEach { layer ->
-                        val isSelected = currentMapStyle == layer.styleUri
+                    if (!uiState.isRecordingSession) {
+                        val startPillShape = RoundedCornerShape(percent = 50)
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(if (isSelected) Color(0xFF2E3347) else Color.Transparent)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (isSelected) Color.White.copy(alpha = 0.25f) else Color.Transparent,
-                                    shape = RoundedCornerShape(18.dp)
-                                )
+                                .height(if (isCompactHeight) 42.dp else 48.dp)
+                                .clip(startPillShape)
+                                .then(glassModifier)
+                                .border(1.dp, palette.border, startPillShape)
                                 .clickable {
-                                    currentMapStyle = layer.styleUri
-                                    isLayersSheetOpen = false
+                                    if (!isLocationPermissionGranted) {
+                                        onMyPositionClick()
+                                    } else if (!LocationSettingsHelper.isDeviceLocationEnabled(context)) {
+                                        promptEnableDeviceLocation()
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !hasBackgroundLocationPermission()) {
+                                        pendingRecordingMode = selectedModeName
+                                        showBackgroundLocationRationale = true
+                                    } else {
+                                        maybeRequestNotificationPermission()
+                                        viewModel.startRecording(selectedModeName)
+                                    }
                                 }
-                                .padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(horizontal = if (isCompactHeight) 20.dp else 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = layer.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = layer.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.7f)
-                                )
-                            }
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Selected",
-                                    tint = AccentGreen,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Start Tracking",
+                                tint = palette.contentPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Start Tracking",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.contentPrimary
+                            )
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                    } else {
+                        ActiveRecordingHudCard(
+                            viewModel = viewModel,
+                            activeModeName = activeModeName,
+                            palette = palette,
+                            glassModifier = glassModifier,
+                            compact = isCompactHeight,
+                            onRequestStop = { showStopConfirmDialog = true }
+                        )
                     }
-                    Spacer(modifier = Modifier.height(24.dp))
                 }
+            }
+        }
+
+        // Floating frosted-glass Map Layers menu anchored below top-right Layers button
+        val isLandscapeCompact = LocalConfiguration.current.screenHeightDp < 480
+        FloatingGlassMenu(
+            visible = isLayersSheetOpen,
+            onDismiss = { isLayersSheetOpen = false },
+            hazeState = hazeState,
+            palette = palette,
+            topOffset = if (isLandscapeCompact) 54.dp else 58.dp,
+            endOffset = 60.dp,
+            width = 232.dp
+        ) {
+            Text(
+                text = "MAP LAYERS",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.9.sp,
+                color = palette.contentSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
+            availableMapLayers.forEach { layer ->
+                MapLayerMenuRow(
+                    layer = layer,
+                    isSelected = currentMapStyle == layer.styleUri,
+                    palette = palette,
+                    onClick = {
+                        currentMapStyle = layer.styleUri
+                        isLayersSheetOpen = false
+                    }
+                )
             }
         }
 
@@ -1124,6 +1104,7 @@ private fun ActiveRecordingHudCard(
     activeModeName: String,
     palette: FloatingChromePalette,
     glassModifier: Modifier,
+    compact: Boolean = false,
     onRequestStop: () -> Unit
 ) {
     // Scoped collection keeps the 1-second timer tick from recomposing unrelated map controls.
@@ -1152,6 +1133,136 @@ private fun ActiveRecordingHudCard(
         ),
         label = "pulseAlpha"
     )
+
+    if (compact) {
+        val compactShape = RoundedCornerShape(20.dp)
+        Row(
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .shadow(elevation = 10.dp, shape = compactShape, spotColor = palette.shadowColor)
+                .clip(compactShape)
+                .then(glassModifier)
+                .border(
+                    width = 1.dp,
+                    color = palette.border,
+                    shape = compactShape
+                )
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .alpha(if (state.isPaused) 1f else pulseAlpha)
+                            .clip(CircleShape)
+                            .background(if (state.isPaused) AccentAmber else AccentRed)
+                    )
+                    Text(
+                        text = if (state.isPaused) "Paused" else activeModeName,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.contentPrimary,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    text = "Alt $altText",
+                    fontSize = 10.sp,
+                    color = palette.contentSecondary,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HudMetric(
+                    label = "Duration",
+                    value = formatDuration(state.recordingDurationSeconds, alwaysShowHours = true),
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                HudMetric(
+                    label = "Distance",
+                    value = String.format(Locale.US, "%.2f km", state.recordingDistanceMeters / 1000.0),
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                HudMetric(
+                    label = thirdMetricLabel,
+                    value = thirdMetricValue,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(palette.activePill)
+                        .clickable {
+                            if (state.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        contentDescription = if (state.isPaused) "Resume" else "Pause",
+                        tint = palette.contentPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (state.isPaused) "Resume" else "Pause",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.contentPrimary,
+                        maxLines = 1
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(AccentRed.copy(alpha = 0.90f))
+                        .clickable(onClick = onRequestStop)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = "Stop trip",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Stop",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        return
+    }
 
     val hudShape = RoundedCornerShape(22.dp)
     Column(
@@ -1282,6 +1393,85 @@ private fun ActiveRecordingHudCard(
 }
 
 @Composable
+private fun AltitudeCircleBadge(
+    altitudeMeters: Double,
+    size: Dp,
+    palette: FloatingChromePalette,
+    glassModifier: Modifier
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .then(glassModifier)
+            .border(1.dp, palette.border, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = "${altitudeMeters.toInt()}",
+                fontSize = if (size <= 40.dp) 11.sp else 13.sp,
+                lineHeight = if (size <= 40.dp) 12.sp else 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.contentPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = "m",
+                fontSize = if (size <= 40.dp) 8.sp else 9.sp,
+                lineHeight = if (size <= 40.dp) 9.sp else 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.contentSecondary,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecenterCircleButton(
+    isFollowingUser: Boolean,
+    hasLocation: Boolean,
+    size: Dp,
+    palette: FloatingChromePalette,
+    glassModifier: Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .then(glassModifier)
+            .background(if (isFollowingUser) palette.activePill else Color.Transparent)
+            .border(
+                width = 1.dp,
+                color = palette.border,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (!hasLocation) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(if (size <= 40.dp) 18.dp else 20.dp),
+                color = palette.contentPrimary,
+                strokeWidth = 2.dp
+            )
+        } else {
+            Icon(
+                imageVector = if (isFollowingUser) Icons.Default.MyLocation else Icons.Default.LocationSearching,
+                contentDescription = "Recenter on my location",
+                tint = if (isFollowingUser) palette.contentPrimary else palette.contentSecondary,
+                modifier = Modifier.size(if (size <= 40.dp) 18.dp else 22.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun FloatingCircleIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -1380,3 +1570,181 @@ fun LiquidGlassStatusBadge(
         }
     }
 }
+
+@Composable
+private fun MapLayerMenuRow(
+    layer: MapLayerOption,
+    isSelected: Boolean,
+    palette: FloatingChromePalette,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (isSelected) {
+                    if (palette.isLight) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.10f)
+                } else {
+                    Color.Transparent
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .border(
+                    width = if (isSelected) 1.5.dp else 0.75.dp,
+                    color = if (isSelected) AccentGreen else palette.border,
+                    shape = RoundedCornerShape(8.dp)
+                )
+        ) {
+            MapLayerThumbnail(
+                styleUri = layer.styleUri,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = layer.title,
+                fontSize = 13.5.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                color = palette.contentPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = layer.description,
+                fontSize = 10.sp,
+                lineHeight = 12.sp,
+                color = palette.contentSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = AccentGreen,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MapLayerThumbnail(
+    styleUri: String,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+
+        when (styleUri) {
+            Style.DARK -> {
+                drawRect(Color(0xFF141821))
+                drawRoundRect(
+                    color = Color(0xFF1D283A),
+                    topLeft = Offset(w * 0.62f, h * 0.56f),
+                    size = Size(w * 0.45f, h * 0.52f),
+                    cornerRadius = CornerRadius(14f, 14f)
+                )
+                drawLine(Color(0xFF2B3445), Offset(0f, h * 0.72f), Offset(w, h * 0.25f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF232B3A), Offset(w * 0.22f, 0f), Offset(w * 0.62f, h), strokeWidth = 4f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF1E2532), Offset(0f, h * 0.30f), Offset(w, h * 0.42f), strokeWidth = 2.5f)
+            }
+            Style.SATELLITE_STREETS -> {
+                drawRect(Color(0xFF1D3124))
+                drawRoundRect(
+                    color = Color(0xFF2B4330),
+                    topLeft = Offset(w * 0.06f, h * 0.08f),
+                    size = Size(w * 0.42f, h * 0.46f),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF3A4935),
+                    topLeft = Offset(w * 0.52f, h * 0.12f),
+                    size = Size(w * 0.42f, h * 0.34f),
+                    cornerRadius = CornerRadius(10f, 10f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF163547),
+                    topLeft = Offset(w * 0.55f, h * 0.58f),
+                    size = Size(w * 0.52f, h * 0.50f),
+                    cornerRadius = CornerRadius(18f, 18f)
+                )
+                drawLine(Color.White.copy(alpha = 0.55f), Offset(0f, h * 0.75f), Offset(w, h * 0.28f), strokeWidth = 3f, cap = StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = 0.32f), Offset(w * 0.28f, 0f), Offset(w * 0.58f, h), strokeWidth = 2f)
+            }
+            Style.LIGHT -> {
+                drawRect(Color(0xFFF0F2F5))
+                drawRoundRect(
+                    color = Color(0xFFDCEFD8),
+                    topLeft = Offset(w * 0.08f, h * 0.14f),
+                    size = Size(w * 0.30f, h * 0.34f),
+                    cornerRadius = CornerRadius(10f, 10f)
+                )
+                drawRoundRect(
+                    color = Color(0xFFBDDDF6),
+                    topLeft = Offset(w * 0.64f, h * 0.54f),
+                    size = Size(w * 0.42f, h * 0.54f),
+                    cornerRadius = CornerRadius(14f, 14f)
+                )
+                drawLine(Color.White, Offset(0f, h * 0.74f), Offset(w, h * 0.26f), strokeWidth = 6f, cap = StrokeCap.Round)
+                drawLine(Color.White, Offset(w * 0.24f, 0f), Offset(w * 0.64f, h), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFFD8DEE8), Offset(0f, h * 0.30f), Offset(w, h * 0.42f), strokeWidth = 2f)
+            }
+            Style.TRAFFIC_NIGHT -> {
+                drawRect(Color(0xFF10131A))
+                drawLine(Color(0xFF00E676), Offset(0f, h * 0.78f), Offset(w * 0.50f, h * 0.48f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFFFFB74D), Offset(w * 0.50f, h * 0.48f), Offset(w * 0.78f, h * 0.32f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFFEF5350), Offset(w * 0.78f, h * 0.32f), Offset(w, h * 0.18f), strokeWidth = 5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF00E676).copy(alpha = 0.85f), Offset(w * 0.20f, 0f), Offset(w * 0.60f, h), strokeWidth = 3.5f, cap = StrokeCap.Round)
+                drawLine(Color(0xFF232A38), Offset(0f, h * 0.30f), Offset(w, h * 0.44f), strokeWidth = 2f)
+            }
+            else -> {
+                // Standard 3D buildings preview
+                drawRect(Color(0xFFE7EBF0))
+                drawRoundRect(
+                    color = Color(0xFFCADEC5),
+                    topLeft = Offset(w * 0.66f, h * 0.10f),
+                    size = Size(w * 0.28f, h * 0.34f),
+                    cornerRadius = CornerRadius(10f, 10f)
+                )
+                drawLine(Color.White, Offset(0f, h * 0.76f), Offset(w, h * 0.30f), strokeWidth = 5.5f, cap = StrokeCap.Round)
+                drawLine(Color.White, Offset(w * 0.34f, 0f), Offset(w * 0.62f, h), strokeWidth = 4.5f, cap = StrokeCap.Round)
+                // Extruded 3D building blocks
+                val buildings = listOf(
+                    Triple(0.10f, 0.18f, Size(w * 0.18f, h * 0.30f)),
+                    Triple(0.34f, 0.34f, Size(w * 0.15f, h * 0.24f)),
+                    Triple(0.62f, 0.56f, Size(w * 0.22f, h * 0.28f))
+                )
+                buildings.forEach { (fx, fy, bSize) ->
+                    drawRoundRect(
+                        color = Color(0xFFB8C1CC),
+                        topLeft = Offset(w * fx + 4f, h * fy + 5f),
+                        size = bSize,
+                        cornerRadius = CornerRadius(5f, 5f)
+                    )
+                    drawRoundRect(
+                        color = Color(0xFFFFFFFF),
+                        topLeft = Offset(w * fx, h * fy),
+                        size = bSize,
+                        cornerRadius = CornerRadius(5f, 5f)
+                    )
+                }
+            }
+        }
+    }
+}
+

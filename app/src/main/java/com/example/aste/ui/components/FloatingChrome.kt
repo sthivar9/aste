@@ -1,13 +1,46 @@
 package com.example.aste.ui.components
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeDefaults
@@ -111,4 +144,134 @@ fun Modifier.floatingGlass(
     } else {
         this.background(palette.fallbackSurface)
     }
+}
+
+/**
+ * Floating translucent glass popover menu anchored near the top-end corner,
+ * blooming directly from the trigger button instead of taking over the screen
+ * like a ModalBottomSheet.
+ */
+@OptIn(ExperimentalHazeApi::class)
+@Composable
+fun FloatingGlassMenu(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    hazeState: HazeState?,
+    palette: FloatingChromePalette,
+    topOffset: Dp = 60.dp,
+    endOffset: Dp = 14.dp,
+    width: Dp = 256.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    BackHandler(enabled = visible, onBack = onDismiss)
+
+    val menuShape = RoundedCornerShape(24.dp)
+    val scrimColor = if (palette.isLight) Color.Black.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.22f)
+    val menuBaseColor = if (palette.isLight) LightGlassSurface.copy(alpha = 0.72f) else Color(0xFF141720).copy(alpha = 0.62f)
+    val rimColor = if (palette.isLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.22f)
+
+    // Subtle tap-outside backdrop (keeps map visible & vibrant behind the glass)
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(180)),
+        exit = fadeOut(animationSpec = tween(140))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scrimColor)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal
+                )
+            )
+            .padding(top = topOffset, end = endOffset, bottom = 16.dp),
+        contentAlignment = Alignment.TopEnd
+    ) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = scaleIn(
+                initialScale = 0.82f,
+                transformOrigin = TransformOrigin(0.90f, 0f),
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+            ) + fadeIn(animationSpec = tween(170)),
+            exit = scaleOut(
+                targetScale = 0.86f,
+                transformOrigin = TransformOrigin(0.90f, 0f),
+                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+            ) + fadeOut(animationSpec = tween(130))
+        ) {
+            val glassMod = if (hazeState != null) {
+                Modifier.hazeEffect(
+                    state = hazeState,
+                    style = HazeDefaults.style(
+                        backgroundColor = menuBaseColor,
+                        blurRadius = 28.dp
+                    )
+                ) {
+                    inputScale = HazeInputScale.Fixed(0.35f)
+                }
+            } else {
+                Modifier.background(palette.fallbackSurface)
+            }
+
+            Column(
+                modifier = Modifier
+                    .width(width)
+                    .shadow(elevation = 16.dp, shape = menuShape, spotColor = palette.shadowColor)
+                    .clip(menuShape)
+                    .then(glassMod)
+                    // Subtle vertical sheen overlay for crisp Liquid Glass readability
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (palette.isLight) {
+                                listOf(
+                                    Color.White.copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.28f)
+                                )
+                            } else {
+                                listOf(
+                                    Color(0xFF1F2330).copy(alpha = 0.36f),
+                                    Color(0xFF12141C).copy(alpha = 0.48f)
+                                )
+                            }
+                        )
+                    )
+                    .border(width = 1.dp, color = rimColor, shape = menuShape)
+                    // Consume taps inside the menu so they never dismiss it
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
+fun FloatingGlassMenuDivider(palette: FloatingChromePalette) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .height(0.5.dp)
+            .background(
+                if (palette.isLight) Color.Black.copy(alpha = 0.09f)
+                else Color.White.copy(alpha = 0.12f)
+            )
+    )
 }
