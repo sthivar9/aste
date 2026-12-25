@@ -20,7 +20,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.aste.utils.CompassReading
 import com.example.aste.utils.DeviceCompassObserver
 import com.example.aste.utils.TripAnalytics
-import com.example.aste.utils.TripStatsCalculator
 import com.mapbox.geojson.Point
 import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.EdgeInsets
@@ -31,264 +30,18 @@ import com.mapbox.maps.plugin.animation.MapAnimationOptions
 import com.mapbox.maps.plugin.viewport.CompletionListener
 import kotlin.math.abs
 
-enum class HeadingSource {
-    TRAVEL_GPS,
-    TRAVEL_DISPLACEMENT,
-    COMPASS,
-    HOLD_LAST
+internal val SMOOTH_CAMERA_INTERPOLATOR by lazy {
+    PathInterpolatorCompat.create(0.4f, 0.0f, 0.2f, 1.0f)
 }
 
-data class HeadingSample(
-    val latitude: Double,
-    val longitude: Double,
-    val speedMps: Float?,
-    val gpsBearingDegrees: Double?,
-    val gpsBearingAccuracyDegrees: Float?,
-    val horizontalAccuracyMeters: Float?,
-    val timestampMillis: Long
-)
+private fun EdgeInsets.toCameraPadding(): CameraPadding =
+    CameraPadding(top = top, left = left, bottom = bottom, right = right)
 
-data class HeadingResolverState(
-    val anchorLat: Double? = null,
-    val anchorLon: Double? = null,
-    val lastTravelBearingDegrees: Double? = null,
-    val lastTravelTimestampMillis: Long = 0L,
-    val lastOutputBearingDegrees: Double = 0.0,
-    val isLockedToTravel: Boolean = false,
-    val hasOutputBearing: Boolean = false
-)
+private fun CameraPadding.toEdgeInsets(): EdgeInsets =
+    EdgeInsets(top, left, bottom, right)
 
-data class ResolvedHeading(
-    val degrees: Double,
-    val source: HeadingSource,
-    val nextState: HeadingResolverState
-)
-
-object HeadingThresholds {
-    const val TRAVEL_ENTER_SPEED_MPS = 1.2f          // ~4.3 km/h
-    const val TRAVEL_EXIT_SPEED_MPS = 0.6f           // ~2.2 km/h
-    const val TRAVEL_HOLD_TIMEOUT_MS = 4_000L
-    const val DEFAULT_GPS_INTERVAL_MS = 10_000L
-    const val TRAVEL_SAMPLE_FRESHNESS_GRACE_MS = 5_000L
-    const val DEFAULT_MAX_TRAVEL_SAMPLE_AGE_MS = DEFAULT_GPS_INTERVAL_MS + TRAVEL_SAMPLE_FRESHNESS_GRACE_MS
-    const val MAX_TRAVEL_SAMPLE_AGE_CAP_MS = 45_000L
-    const val MAX_GPS_BEARING_ACCURACY_DEG = 35f
-    const val MIN_DISPLACEMENT_METERS = 5.0
-    const val MAX_DISPLACEMENT_HORIZ_ACCURACY_M = 20f
-    const val TRAVEL_SMOOTH_ALPHA = 0.35
-    const val COMPASS_SMOOTH_ALPHA = 0.20
-    const val TRAVEL_DEADBAND_DEG = 1.0
-    const val COMPASS_DEADBAND_DEG = 2.5
-
-    fun maxTravelSampleAgeMsForInterval(expectedIntervalMs: Long): Long =
-        (expectedIntervalMs.coerceAtLeast(0L) + TRAVEL_SAMPLE_FRESHNESS_GRACE_MS)
-            .coerceIn(TRAVEL_HOLD_TIMEOUT_MS, MAX_TRAVEL_SAMPLE_AGE_CAP_MS)
-}
-
-/**
- * Clears `hasOutputBearing` when not locked to travel so re-entering Follow-Heading
- * after North-Up or manual rotation snaps smoothly to the first fresh compass reading
- * instead of creeping at compass EMA alpha from a stale heading.
- */
-internal fun resetStationaryCompassBearing(state: HeadingResolverState): HeadingResolverState =
-    if (!state.isLockedToTravel) state.copy(hasOutputBearing = false) else state
-
-/**
- * Pure priority engine choosing camera orientation:
- * 1. GPS travel course when moving reliably (with hysteresis hold across brief stops)
- * 2. Displacement bearing from recent GPS anchor when course is absent/inaccurate
- * 3. True-north device compass when stationary and sensor is reliable
- * 4. Hold last valid heading (never snaps back to 0°)
- */
-fun resolveCameraHeading(
-    sample: HeadingSample?,
-    compassBearingDegrees: Double?,
-    isCompassReliable: Boolean,
-    state: HeadingResolverState,
-    nowMillis: Long = sample?.timestampMillis ?: 0L,
-    maxTravelSampleAgeMs: Long = HeadingThresholds.DEFAULT_MAX_TRAVEL_SAMPLE_AGE_MS
-): ResolvedHeading {
-    val hasValidCoords = sample != null && sample.latitude.isFinite() && sample.longitude.isFinite()
-    val anchorLat = state.anchorLat ?: if (hasValidCoords) sample!!.latitude else null
-    val anchorLon = state.anchorLon ?: if (hasValidCoords) sample!!.longitude else null
-
-    if (sample != null && hasValidCoords) {
-        val sampleAgeMs = nowMillis - sample.timestampMillis
-        val sampleIsFresh = sampleAgeMs < maxTravelSampleAgeMs
-        val speed = sample.speedMps
-        val speedAllowsTravel = speed != null && (
-            speed >= HeadingThresholds.TRAVEL_ENTER_SPEED_MPS ||
-                (state.isLockedToTravel && speed >= HeadingThresholds.TRAVEL_EXIT_SPEED_MPS)
-            )
-        val hasUsableGpsBearing = sample.gpsBearingDegrees != null &&
-            sample.gpsBearingDegrees.isFinite() &&
-            (sample.gpsBearingAccuracyDegrees == null ||
-                (sample.gpsBearingAccuracyDegrees >= 0f &&
-                    sample.gpsBearingAccuracyDegrees <= HeadingThresholds.MAX_GPS_BEARING_ACCURACY_DEG))
-
-        if (sampleIsFresh && speedAllowsTravel && hasUsableGpsBearing) {
-            // Do not re-apply EMA smoothing when periodic compass ticks re-evaluate the same GPS fix.
-            if (state.isLockedToTravel &&
-                state.hasOutputBearing &&
-                sample.timestampMillis == state.lastTravelTimestampMillis
-            ) {
-                return ResolvedHeading(
-                    degrees = state.lastOutputBearingDegrees,
-                    source = HeadingSource.TRAVEL_GPS,
-                    nextState = state
-                )
-            }
-            val raw = normalizeHeadingDegrees(sample.gpsBearingDegrees!!)
-            val nextDeg = smoothWithDeadband(
-                current = state.lastOutputBearingDegrees,
-                target = raw,
-                hasCurrent = state.hasOutputBearing,
-                alpha = HeadingThresholds.TRAVEL_SMOOTH_ALPHA,
-                deadbandDeg = HeadingThresholds.TRAVEL_DEADBAND_DEG
-            )
-            return ResolvedHeading(
-                degrees = nextDeg,
-                source = HeadingSource.TRAVEL_GPS,
-                nextState = state.copy(
-                    anchorLat = sample.latitude,
-                    anchorLon = sample.longitude,
-                    lastTravelBearingDegrees = nextDeg,
-                    lastTravelTimestampMillis = sample.timestampMillis,
-                    lastOutputBearingDegrees = nextDeg,
-                    isLockedToTravel = true,
-                    hasOutputBearing = true
-                )
-            )
-        }
-
-        val horizOk = sample.horizontalAccuracyMeters == null ||
-            sample.horizontalAccuracyMeters <= HeadingThresholds.MAX_DISPLACEMENT_HORIZ_ACCURACY_M
-        val speedAllowsDisplacement = speed == null ||
-            speed >= HeadingThresholds.TRAVEL_ENTER_SPEED_MPS ||
-            (state.isLockedToTravel && speed >= HeadingThresholds.TRAVEL_EXIT_SPEED_MPS)
-
-        if (sampleIsFresh && horizOk && speedAllowsDisplacement && state.anchorLat != null && state.anchorLon != null) {
-            val dist = TripStatsCalculator.haversineDistanceMeters(
-                state.anchorLat, state.anchorLon,
-                sample.latitude, sample.longitude
-            )
-            if (dist >= HeadingThresholds.MIN_DISPLACEMENT_METERS) {
-                val raw = TripAnalytics.computeBearingDegrees(
-                    state.anchorLat, state.anchorLon,
-                    sample.latitude, sample.longitude
-                )
-                val nextDeg = smoothWithDeadband(
-                    current = state.lastOutputBearingDegrees,
-                    target = raw,
-                    hasCurrent = state.hasOutputBearing,
-                    alpha = HeadingThresholds.TRAVEL_SMOOTH_ALPHA,
-                    deadbandDeg = HeadingThresholds.TRAVEL_DEADBAND_DEG
-                )
-                return ResolvedHeading(
-                    degrees = nextDeg,
-                    source = HeadingSource.TRAVEL_DISPLACEMENT,
-                    nextState = state.copy(
-                        anchorLat = sample.latitude,
-                        anchorLon = sample.longitude,
-                        lastTravelBearingDegrees = nextDeg,
-                        lastTravelTimestampMillis = sample.timestampMillis,
-                        lastOutputBearingDegrees = nextDeg,
-                        isLockedToTravel = true,
-                        hasOutputBearing = true
-                    )
-                )
-            }
-            // Same fresh moving fix re-evaluated by a compass tick after anchor already advanced to it.
-            if (state.isLockedToTravel &&
-                state.hasOutputBearing &&
-                speedAllowsTravel &&
-                sample.timestampMillis == state.lastTravelTimestampMillis
-            ) {
-                return ResolvedHeading(
-                    degrees = state.lastOutputBearingDegrees,
-                    source = HeadingSource.TRAVEL_DISPLACEMENT,
-                    nextState = state
-                )
-            }
-        }
-    }
-
-    // Brief hysteresis hold across traffic stops so the camera doesn't spin immediately on pause.
-    if (state.isLockedToTravel &&
-        (nowMillis - state.lastTravelTimestampMillis) < HeadingThresholds.TRAVEL_HOLD_TIMEOUT_MS
-    ) {
-        val held = state.lastTravelBearingDegrees ?: state.lastOutputBearingDegrees
-        return ResolvedHeading(
-            degrees = held,
-            source = HeadingSource.HOLD_LAST,
-            nextState = state.copy(
-                anchorLat = anchorLat,
-                anchorLon = anchorLon,
-                lastOutputBearingDegrees = held,
-                hasOutputBearing = true
-            )
-        )
-    }
-
-    if (compassBearingDegrees != null && compassBearingDegrees.isFinite() && isCompassReliable) {
-        val raw = normalizeHeadingDegrees(compassBearingDegrees)
-        val nextDeg = smoothWithDeadband(
-            current = state.lastOutputBearingDegrees,
-            target = raw,
-            hasCurrent = state.hasOutputBearing,
-            alpha = HeadingThresholds.COMPASS_SMOOTH_ALPHA,
-            deadbandDeg = HeadingThresholds.COMPASS_DEADBAND_DEG
-        )
-        return ResolvedHeading(
-            degrees = nextDeg,
-            source = HeadingSource.COMPASS,
-            nextState = state.copy(
-                anchorLat = anchorLat,
-                anchorLon = anchorLon,
-                lastOutputBearingDegrees = nextDeg,
-                isLockedToTravel = false,
-                hasOutputBearing = true
-            )
-        )
-    }
-
-    return ResolvedHeading(
-        degrees = state.lastOutputBearingDegrees,
-        source = HeadingSource.HOLD_LAST,
-        nextState = state.copy(
-            anchorLat = anchorLat,
-            anchorLon = anchorLon,
-            isLockedToTravel = false
-        )
-    )
-}
-
-private fun smoothWithDeadband(
-    current: Double,
-    target: Double,
-    hasCurrent: Boolean,
-    alpha: Double,
-    deadbandDeg: Double
-): Double {
-    if (!hasCurrent) return normalizeHeadingDegrees(target)
-    val delta = abs(TripAnalytics.shortestAngleDeltaDegrees(current, target))
-    if (delta < deadbandDeg) return current
-    return TripAnalytics.smoothBearingDegrees(current = current, target = target, alpha = alpha)
-}
-
-private fun normalizeHeadingDegrees(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
-
-/**
- * Resolves the timestamp of a GPS fix in elapsedRealtime millis so stale fixes
- * re-submitted during compass ticks cannot refresh the travel hold timeout.
- */
-internal fun resolveHeadingSampleTimestampMillis(
-    fixElapsedRealtimeNanos: Long,
-    fallbackNowMillis: Long
-): Long {
-    val fixMs = fixElapsedRealtimeNanos / 1_000_000L
-    return if (fixMs > 0L) fixMs else fallbackNowMillis
-}
+private fun Location.toCameraCenter(): CameraCenter =
+    CameraCenter(latitude = latitude, longitude = longitude)
 
 private fun Location.toHeadingSample(nowMillis: Long): HeadingSample {
     val bearingAccuracy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasBearingAccuracy()) {
@@ -308,279 +61,9 @@ private fun Location.toHeadingSample(nowMillis: Long): HeadingSample {
 }
 
 /**
- * Computes top EdgeInsets padding (in pixels) so the user's puck anchors cleanly
- * at the bottom-center of the screen with generous road/terrain ahead:
- *   padded center Y = (mapHeightPx + topPadding) / 2
- * - 3D Follow Heading (portrait idle):    top = 0.28 * h -> puck at y = 64%
- * - 3D Follow Heading (portrait recording): top = 0.14 * h -> puck at y = 57% (clears taller HUD)
- * - 3D Follow Heading (compact landscape):  top = 0.18 * h -> puck at y = 59%
- * - 2D Follow Heading (portrait idle):      top = 0.16 * h -> puck at y = 58%
- * - 2D Follow Heading (landscape/rec):      top = 0.08 * h -> puck at y = 54%
- * - North-Up / free pan:                    top = 0.0      -> puck at y = 50%
+ * Mapbox/Compose adapter coordinating [HeadingResolver], [planCameraTransition],
+ * and [ActiveGestureTracker] for the Home map screen.
  */
-fun computeCameraTopPaddingPx(
-    mapHeightPx: Int,
-    is3dEnabled: Boolean,
-    isHeadingFollowEnabled: Boolean,
-    isCompactHeight: Boolean,
-    isRecording: Boolean = false
-): Double {
-    if (mapHeightPx <= 0 || !isHeadingFollowEnabled) return 0.0
-    val fraction = when {
-        is3dEnabled && isCompactHeight -> 0.18
-        is3dEnabled && isRecording -> 0.14
-        is3dEnabled -> 0.28
-        isCompactHeight || isRecording -> 0.08
-        else -> 0.16
-    }
-    return mapHeightPx * fraction
-}
-
-internal val SMOOTH_CAMERA_INTERPOLATOR by lazy {
-    PathInterpolatorCompat.create(0.4f, 0.0f, 0.2f, 1.0f)
-}
-
-enum class CameraTransitionSource {
-    USER_PITCH_TOGGLE,
-    USER_ORIENTATION_TOGGLE,
-    USER_RECENTER,
-    LAYOUT_PADDING_SYNC,
-    POST_ROTATE_PADDING_RESET,
-    GPS_FOLLOW,
-    COMPASS_TICK
-}
-
-data class CameraPadding(
-    val top: Double = 0.0,
-    val left: Double = 0.0,
-    val bottom: Double = 0.0,
-    val right: Double = 0.0
-)
-
-data class CameraCenter(
-    val latitude: Double,
-    val longitude: Double
-)
-
-data class CameraTransitionState(
-    val targetPitchDegrees: Double? = null,
-    val pitchEndMs: Long = 0L,
-    val targetBearingDegrees: Double? = null,
-    val bearingEndMs: Long = 0L,
-    val bearingSource: CameraTransitionSource? = null,
-    val activeTransitionId: Long = 0L,
-    val lastRequestedPadding: CameraPadding? = null
-) {
-    fun isPitchActive(nowMs: Long): Boolean =
-        targetPitchDegrees != null && nowMs < pitchEndMs
-
-    fun isBearingActive(nowMs: Long): Boolean =
-        targetBearingDegrees != null && nowMs < bearingEndMs
-
-    fun isUserBearingActive(nowMs: Long): Boolean =
-        isBearingActive(nowMs) && (
-            bearingSource == CameraTransitionSource.USER_ORIENTATION_TOGGLE ||
-                bearingSource == CameraTransitionSource.USER_RECENTER
-            )
-
-    fun clearPitchTarget(): CameraTransitionState =
-        copy(targetPitchDegrees = null, pitchEndMs = 0L)
-
-    fun clearBearingTarget(): CameraTransitionState =
-        copy(targetBearingDegrees = null, bearingEndMs = 0L, bearingSource = null)
-}
-
-data class CameraTransitionRequest(
-    val center: CameraCenter? = null,
-    val zoom: Double? = null,
-    val pitch: Double? = null,
-    val bearing: Double? = null,
-    val padding: CameraPadding? = null,
-    val durationMs: Long = 550L,
-    val animate: Boolean = true,
-    val source: CameraTransitionSource,
-    val isInitialCompassFromHoldLast: Boolean = false
-)
-
-data class CameraTransitionPlan(
-    val shouldExecute: Boolean,
-    val center: CameraCenter? = null,
-    val zoom: Double? = null,
-    val pitch: Double? = null,
-    val bearing: Double? = null,
-    val padding: CameraPadding? = null,
-    val durationMs: Long = 0L,
-    val animate: Boolean = true,
-    val transitionId: Long,
-    val nextState: CameraTransitionState
-)
-
-internal fun paddingAlmostEquals(a: CameraPadding, b: CameraPadding, eps: Double = 0.5): Boolean =
-    abs(a.top - b.top) <= eps &&
-        abs(a.left - b.left) <= eps &&
-        abs(a.bottom - b.bottom) <= eps &&
-        abs(a.right - b.right) <= eps
-
-/**
- * Pure camera transition planner ensuring Mapbox's globally exclusive `easeTo`
- * never cancels an in-flight pitch or bearing transition:
- * - Defers periodic GPS/compass ticks during explicit user-initiated pitch or bearing transitions
- *   (except an initial HOLD_LAST -> COMPASS reading, which still composes active target pitch).
- * - Skips redundant layout padding syncs and post-rotate resets (including initial 0.0 -> 0.0).
- * - Composes active unfinished pitch/bearing targets atomically into a single request with
- *   duration = maxOf(requestedDurationMs, remainingActiveMs).
- */
-fun planCameraTransition(
-    state: CameraTransitionState,
-    request: CameraTransitionRequest,
-    nowMs: Long,
-    currentCameraPadding: CameraPadding? = null
-): CameraTransitionPlan {
-    val pitchActive = state.isPitchActive(nowMs)
-    val bearingActive = state.isBearingActive(nowMs)
-    val userBearingActive = state.isUserBearingActive(nowMs)
-
-    val isPeriodicTick = request.source == CameraTransitionSource.GPS_FOLLOW ||
-        request.source == CameraTransitionSource.COMPASS_TICK
-    val allowInitialCompass = request.source == CameraTransitionSource.COMPASS_TICK &&
-        request.isInitialCompassFromHoldLast
-
-    if (isPeriodicTick && !allowInitialCompass && (pitchActive || userBearingActive)) {
-        return CameraTransitionPlan(
-            shouldExecute = false,
-            transitionId = state.activeTransitionId,
-            nextState = state
-        )
-    }
-
-    if (request.source == CameraTransitionSource.LAYOUT_PADDING_SYNC ||
-        request.source == CameraTransitionSource.POST_ROTATE_PADDING_RESET
-    ) {
-        val requestedPadding = request.padding
-        val baselinePadding = state.lastRequestedPadding ?: currentCameraPadding ?: CameraPadding()
-        if (requestedPadding == null || paddingAlmostEquals(baselinePadding, requestedPadding)) {
-            return CameraTransitionPlan(
-                shouldExecute = false,
-                transitionId = state.activeTransitionId,
-                nextState = state
-            )
-        }
-    }
-
-    val composedPitch = request.pitch ?: if (pitchActive) state.targetPitchDegrees else null
-    val composedBearing = request.bearing ?: if (bearingActive) state.targetBearingDegrees else null
-
-    val finalDurationMs = if (!request.animate) {
-        0L
-    } else {
-        val remainingPitchMs = if (pitchActive && request.pitch == null) {
-            (state.pitchEndMs - nowMs).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        val remainingBearingMs = if (bearingActive && request.bearing == null) {
-            (state.bearingEndMs - nowMs).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        maxOf(request.durationMs.coerceAtLeast(0L), maxOf(remainingPitchMs, remainingBearingMs))
-    }
-
-    val nextTransitionId = state.activeTransitionId + 1L
-    val isImmediate = !request.animate || finalDurationMs == 0L
-    val effectiveBearingSource = if (request.isInitialCompassFromHoldLast) {
-        CameraTransitionSource.USER_ORIENTATION_TOGGLE
-    } else {
-        request.source
-    }
-
-    val (nextTargetPitch, nextPitchEndMs) = when {
-        isImmediate -> null to 0L
-        request.pitch != null -> request.pitch to (nowMs + finalDurationMs)
-        pitchActive -> state.targetPitchDegrees to (nowMs + finalDurationMs)
-        else -> null to 0L
-    }
-
-    val (nextTargetBearing, nextBearingEndMs, nextBearingSource) = when {
-        isImmediate -> Triple(null, 0L, null)
-        request.bearing != null -> Triple(request.bearing, nowMs + finalDurationMs, effectiveBearingSource)
-        bearingActive -> Triple(state.targetBearingDegrees, nowMs + finalDurationMs, state.bearingSource)
-        else -> Triple(null, 0L, null)
-    }
-
-    val nextState = state.copy(
-        targetPitchDegrees = nextTargetPitch,
-        pitchEndMs = nextPitchEndMs,
-        targetBearingDegrees = nextTargetBearing,
-        bearingEndMs = nextBearingEndMs,
-        bearingSource = nextBearingSource,
-        activeTransitionId = nextTransitionId,
-        lastRequestedPadding = request.padding ?: state.lastRequestedPadding
-    )
-
-    return CameraTransitionPlan(
-        shouldExecute = true,
-        center = request.center,
-        zoom = request.zoom,
-        pitch = composedPitch,
-        bearing = composedBearing,
-        padding = request.padding,
-        durationMs = finalDurationMs,
-        animate = request.animate,
-        transitionId = nextTransitionId,
-        nextState = nextState
-    )
-}
-
-/**
- * Pure completion guard ensuring canceled CompletionListener callbacks from
- * superseded transitions never clear a newer active transition's targets.
- */
-fun completeCameraTransition(
-    state: CameraTransitionState,
-    transitionId: Long,
-    isFinished: Boolean
-): CameraTransitionState {
-    if (transitionId != state.activeTransitionId || !isFinished) return state
-    return state.clearPitchTarget().clearBearingTarget()
-}
-
-private fun EdgeInsets.toCameraPadding(): CameraPadding =
-    CameraPadding(top = top, left = left, bottom = bottom, right = right)
-
-private fun CameraPadding.toEdgeInsets(): EdgeInsets =
-    EdgeInsets(top, left, bottom, right)
-
-private fun Location.toCameraCenter(): CameraCenter =
-    CameraCenter(latitude = latitude, longitude = longitude)
-
-/**
- * Tracks concurrent touch gestures (move, rotate, shove) so ending one gesture
- * during a multi-gesture does not prematurely clear [isActive].
- */
-internal class ActiveGestureTracker {
-    private val active: MutableSet<String> = mutableSetOf()
-
-    val isActive: Boolean
-        get() = active.isNotEmpty()
-
-    fun begin(gesture: String) {
-        active.add(gesture)
-    }
-
-    fun end(gesture: String) {
-        active.remove(gesture)
-    }
-
-    fun contains(gesture: String): Boolean = active.contains(gesture)
-
-    companion object {
-        const val MOVE = "move"
-        const val ROTATE = "rotate"
-        const val SHOVE = "shove"
-    }
-}
-
 @Stable
 class HomeMapCameraController internal constructor(
     private val mapViewportState: MapViewportState
@@ -594,7 +77,14 @@ class HomeMapCameraController internal constructor(
     var activeHeadingSource by mutableStateOf(HeadingSource.HOLD_LAST)
         internal set
 
-    internal var resolverState: HeadingResolverState = HeadingResolverState()
+    internal val headingResolver = HeadingResolver()
+    internal var resolverState: HeadingResolverState
+        get() = headingResolver.state
+        set(value) { headingResolver.state = value }
+    internal var maxTravelSampleAgeMs: Long
+        get() = headingResolver.maxTravelSampleAgeMs
+        set(value) { headingResolver.maxTravelSampleAgeMs = value }
+
     internal var latestCompass: CompassReading? = null
     internal val gestureTracker = ActiveGestureTracker()
     internal var lastCompassEaseAtMs: Long = 0L
@@ -604,7 +94,6 @@ class HomeMapCameraController internal constructor(
     internal var pendingPostRotatePaddingReset: Boolean = false
     internal var pendingPostShovePaddingSync: Boolean = false
     internal var pendingPostShoveIs3d: Boolean? = null
-    internal var maxTravelSampleAgeMs: Long = HeadingThresholds.DEFAULT_MAX_TRAVEL_SAMPLE_AGE_MS
     internal var transitionState: CameraTransitionState = CameraTransitionState()
     private var lastHandledLocation: Location? = null
     private var lastHandledIsFollowing: Boolean = isFollowingUser
@@ -796,13 +285,11 @@ class HomeMapCameraController internal constructor(
             isFollowingUser = true
             markLocationHandled(currentLocation, isFollowing = true)
             val now = SystemClock.elapsedRealtime()
-            val resolved = resolveCameraHeading(
+            val resolved = headingResolver.resolve(
                 sample = currentLocation?.toHeadingSample(now),
                 compassBearingDegrees = latestCompass?.azimuthTrueDegrees,
                 isCompassReliable = latestCompass?.isReliable == true,
-                state = resolverState,
-                nowMillis = now,
-                maxTravelSampleAgeMs = maxTravelSampleAgeMs
+                nowMillis = now
             )
             resolverState = resolved.nextState
             activeHeadingSource = resolved.source
@@ -824,7 +311,7 @@ class HomeMapCameraController internal constructor(
         } else {
             awaitingInitialCompassReading = false
             latestCompass = null
-            resolverState = resetStationaryCompassBearing(resolverState)
+            headingResolver.resetStationaryCompass()
             activeHeadingSource = HeadingSource.HOLD_LAST
             lastAppliedSource = HeadingSource.HOLD_LAST
             lastAppliedBearingDegrees = Double.NaN
@@ -874,7 +361,7 @@ class HomeMapCameraController internal constructor(
         gestureTracker.begin(ActiveGestureTracker.ROTATE)
         isHeadingFollowEnabled = false
         latestCompass = null
-        resolverState = resetStationaryCompassBearing(resolverState)
+        headingResolver.resetStationaryCompass()
         activeHeadingSource = HeadingSource.HOLD_LAST
         lastAppliedBearingDegrees = Double.NaN
         awaitingInitialCompassReading = false
@@ -969,7 +456,6 @@ class HomeMapCameraController internal constructor(
             if (now - lastCompassEaseAtMs < COMPASS_EASE_THROTTLE_MS) return
         }
 
-        val currentPadding = desiredPadding().toCameraPadding()
         val source = if (isCompassDrive) CameraTransitionSource.COMPASS_TICK else CameraTransitionSource.GPS_FOLLOW
 
         // Always keep center + padding + bearing atomic while following so rotation pivots
@@ -986,7 +472,7 @@ class HomeMapCameraController internal constructor(
                     CameraTransitionRequest(
                         center = location.toCameraCenter(),
                         bearing = if (isHeadingFollowEnabled) resolved.degrees else null,
-                        padding = currentPadding,
+                        padding = desiredPadding().toCameraPadding(),
                         durationMs = duration,
                         source = source,
                         isInitialCompassFromHoldLast = isInitialCompassFromHoldLast
@@ -994,19 +480,14 @@ class HomeMapCameraController internal constructor(
                     nowMs = now
                 )
                 if (executed) {
-                    resolverState = resolved.nextState
-                    activeHeadingSource = resolved.source
-                    if (isCompassDrive) lastCompassEaseAtMs = now
-                    if (shouldClearAwaitingInitialCompass(resolved.source, isInitialCompassFromHoldLast)) {
-                        awaitingInitialCompassReading = false
-                    }
-                    lastAppliedSource = resolved.source
-                    if (isHeadingFollowEnabled) {
-                        lastAppliedBearingDegrees = resolved.degrees
-                    }
-                    if (!isCompassDrive) {
-                        markLocationHandled(location, isFollowing = true)
-                    }
+                    commitHeadingTransition(
+                        location = location,
+                        resolved = resolved,
+                        isCompassDrive = isCompassDrive,
+                        isInitialCompassFromHoldLast = isInitialCompassFromHoldLast,
+                        recordBearing = isHeadingFollowEnabled,
+                        nowMs = now
+                    )
                 }
             }
         } else if (shouldApplyBearing) {
@@ -1025,20 +506,40 @@ class HomeMapCameraController internal constructor(
                 nowMs = now
             )
             if (executed) {
-                resolverState = resolved.nextState
-                activeHeadingSource = resolved.source
-                if (isCompassDrive) lastCompassEaseAtMs = now
-                if (shouldClearAwaitingInitialCompass(resolved.source, isInitialCompassFromHoldLast)) {
-                    awaitingInitialCompassReading = false
-                }
-                lastAppliedSource = resolved.source
-                lastAppliedBearingDegrees = resolved.degrees
-                if (!isCompassDrive) {
-                    markLocationHandled(location, isFollowing = isFollowingUser)
-                }
+                commitHeadingTransition(
+                    location = location,
+                    resolved = resolved,
+                    isCompassDrive = isCompassDrive,
+                    isInitialCompassFromHoldLast = isInitialCompassFromHoldLast,
+                    recordBearing = true,
+                    nowMs = now
+                )
             }
         } else if (!isCompassDrive) {
             resolverState = resolved.nextState
+            markLocationHandled(location, isFollowing = isFollowingUser)
+        }
+    }
+
+    private fun commitHeadingTransition(
+        location: Location?,
+        resolved: ResolvedHeading,
+        isCompassDrive: Boolean,
+        isInitialCompassFromHoldLast: Boolean,
+        recordBearing: Boolean,
+        nowMs: Long
+    ) {
+        resolverState = resolved.nextState
+        activeHeadingSource = resolved.source
+        if (isCompassDrive) lastCompassEaseAtMs = nowMs
+        if (shouldClearAwaitingInitialCompass(resolved.source, isInitialCompassFromHoldLast)) {
+            awaitingInitialCompassReading = false
+        }
+        lastAppliedSource = resolved.source
+        if (recordBearing) {
+            lastAppliedBearingDegrees = resolved.degrees
+        }
+        if (!isCompassDrive) {
             markLocationHandled(location, isFollowing = isFollowingUser)
         }
     }
@@ -1053,16 +554,6 @@ class HomeMapCameraController internal constructor(
         private const val PADDING_SYNC_DURATION_MS = 450L
     }
 }
-
-internal fun isNearNorth(bearingDegrees: Double, thresholdDegrees: Double = 1.0): Boolean =
-    abs(TripAnalytics.shortestAngleDeltaDegrees(bearingDegrees, 0.0)) <= thresholdDegrees
-
-internal fun shouldClearAwaitingInitialCompass(
-    source: HeadingSource,
-    isInitialCompassFromHoldLast: Boolean
-): Boolean = isInitialCompassFromHoldLast ||
-    source == HeadingSource.TRAVEL_GPS ||
-    source == HeadingSource.TRAVEL_DISPLACEMENT
 
 @Composable
 fun rememberHomeMapCameraController(
@@ -1116,13 +607,11 @@ fun rememberHomeMapCameraController(
         val loc = currentLocation ?: return@LaunchedEffect
         if (!controller.shouldHandleLocationUpdate(loc, controller.isFollowingUser)) return@LaunchedEffect
         val now = SystemClock.elapsedRealtime()
-        val resolved = resolveCameraHeading(
+        val resolved = controller.headingResolver.resolve(
             sample = loc.toHeadingSample(now),
             compassBearingDegrees = controller.latestCompass?.azimuthTrueDegrees,
             isCompassReliable = controller.latestCompass?.isReliable == true,
-            state = controller.resolverState,
-            nowMillis = now,
-            maxTravelSampleAgeMs = controller.maxTravelSampleAgeMs
+            nowMillis = now
         )
         controller.applyResolvedHeading(location = loc, resolved = resolved, isCompassDrive = false)
     }
@@ -1138,13 +627,11 @@ fun rememberHomeMapCameraController(
             controller.latestCompass = reading
             val loc = latestLocation
             val now = SystemClock.elapsedRealtime()
-            val resolved = resolveCameraHeading(
+            val resolved = controller.headingResolver.resolve(
                 sample = loc?.toHeadingSample(now),
                 compassBearingDegrees = reading.azimuthTrueDegrees,
                 isCompassReliable = reading.isReliable,
-                state = controller.resolverState,
-                nowMillis = now,
-                maxTravelSampleAgeMs = controller.maxTravelSampleAgeMs
+                nowMillis = now
             )
             controller.applyResolvedHeading(location = loc, resolved = resolved, isCompassDrive = true)
         }
