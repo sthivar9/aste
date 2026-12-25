@@ -8,6 +8,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
 import android.location.Location
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
@@ -16,6 +19,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 
 data class CompassReading(
     val azimuthTrueDegrees: Double,
@@ -24,11 +29,103 @@ data class CompassReading(
 )
 
 /**
+ * Computes a continuous, gimbal-lock-free, roll-invariant magnetic azimuth (0..360°)
+ * from an Android rotation matrix (`v_world = R * v_device`, ENU world frame) and
+ * the active display rotation (`Surface.ROTATION_*`).
+ *
+ * Uses the horizontal projection of the screen's left-to-right axis (`screenRight`),
+ * whose perpendicular `(-rightY, rightX)` points cleanly along the user's forward
+ * viewing direction whether the phone is held flat (top edge forward), tilted, or
+ * upright (rear camera forward) — avoiding the jump/skew that discrete flat↔upright
+ * `remapCoordinateSystem` switching causes in landscape grips.
+ *
+ * Returns `null` when the device is degenerate or held flat face-down so callers can
+ * hold the last valid heading instead of flipping.
+ */
+internal fun computeCompassAzimuthDegrees(
+    rotationMatrix: FloatArray,
+    displayRotation: Int
+): Double? {
+    if (rotationMatrix.size < 9) return null
+
+    // Columns of the 3x3 row-major matrix R are the device axes in world ENU (East, North, Up).
+    val xx = rotationMatrix[0].toDouble()
+    val xy = rotationMatrix[3].toDouble()
+    val yx = rotationMatrix[1].toDouble()
+    val yy = rotationMatrix[4].toDouble()
+    val zx = rotationMatrix[2].toDouble()
+    val zy = rotationMatrix[5].toDouble()
+    val zz = rotationMatrix[8].toDouble()
+
+    // Ignore readings while the phone is held nearly flat face-down (within ~32° of inverted flat).
+    if (zz < FACE_DOWN_Z_THRESHOLD) return null
+
+    val rightX: Double
+    val rightY: Double
+    val topX: Double
+    val topY: Double
+    when (displayRotation) {
+        Surface.ROTATION_90 -> {
+            // Device rotated 90° CCW: landscape right = -Y_dev, landscape top = +X_dev
+            rightX = -yx; rightY = -yy
+            topX = xx; topY = xy
+        }
+        Surface.ROTATION_180 -> {
+            // Upside-down portrait: screen right = -X_dev, screen top = -Y_dev
+            rightX = -xx; rightY = -xy
+            topX = -yx; topY = -yy
+        }
+        Surface.ROTATION_270 -> {
+            // Device rotated 90° CW: landscape right = +Y_dev, landscape top = -X_dev
+            rightX = yx; rightY = yy
+            topX = -xx; topY = -xy
+        }
+        else -> {
+            // Natural portrait (ROTATION_0): screen right = +X_dev, screen top = +Y_dev
+            rightX = xx; rightY = xy
+            topX = yx; topY = yy
+        }
+    }
+
+    val rightHorizNorm = hypot(rightX, rightY)
+    val forwardEast: Double
+    val forwardNorth: Double
+    if (rightHorizNorm >= MIN_HORIZONTAL_NORM) {
+        // Rotate horizontal right vector 90° CCW in (East, North) plane to get forward.
+        forwardEast = -rightY
+        forwardNorth = rightX
+    } else {
+        // Extreme sideways roll where screen-right is nearly vertical: fall back to
+        // whichever of screen-top or rear-camera has the stronger horizontal component.
+        val backX = -zx
+        val backY = -zy
+        val topHorizNorm = hypot(topX, topY)
+        val backHorizNorm = hypot(backX, backY)
+        if (topHorizNorm >= backHorizNorm && topHorizNorm >= MIN_HORIZONTAL_NORM) {
+            forwardEast = topX
+            forwardNorth = topY
+        } else if (backHorizNorm >= MIN_HORIZONTAL_NORM) {
+            forwardEast = backX
+            forwardNorth = backY
+        } else {
+            return null
+        }
+    }
+
+    val deg = Math.toDegrees(atan2(forwardEast, forwardNorth))
+    return ((deg % 360.0) + 360.0) % 360.0
+}
+
+private const val MIN_HORIZONTAL_NORM = 0.25
+private const val FACE_DOWN_Z_THRESHOLD = -0.85
+
+/**
  * Lifecycle- and demand-aware true-north compass stream.
  *
  * Uses TYPE_ROTATION_VECTOR when available (falling back to accelerometer + magnetometer),
- * remaps axes for portrait/landscape display rotation and upright navigation grip,
- * applies geomagnetic declination for true north, and smooths out micro-jitter.
+ * tracks display rotation changes via [DisplayManager.DisplayListener] (handling portrait,
+ * landscape, and reverse-landscape accurately without per-sample binder IPC), applies
+ * geomagnetic declination for true north, and smooths out micro-jitter.
  */
 class DeviceCompassObserver(private val context: Context) {
 
@@ -61,16 +158,13 @@ class DeviceCompassObserver(private val context: Context) {
         }
 
         val rawMatrix = FloatArray(9)
-        val displayMatrix = FloatArray(9)
-        val uprightMatrix = FloatArray(9)
-        val orientationAngles = FloatArray(3)
         val accelValues = FloatArray(3)
         val magnetValues = FloatArray(3)
         var hasAccel = false
         var hasMagnet = false
 
+        var currentRotation = readDisplayRotation()
         var currentAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM
-        var isUprightMode = false
         var smoothedAzimuth = 0.0
         var hasSmoothedAzimuth = false
         var lastEmittedAzimuth = 0.0
@@ -80,6 +174,22 @@ class DeviceCompassObserver(private val context: Context) {
         var lastDeclinationTimeMs = 0L
         var lastDeclinationLat = Double.NaN
         var lastDeclinationLon = Double.NaN
+
+        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val displayListener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                val updated = readDisplayRotation()
+                if (updated != currentRotation) {
+                    currentRotation = updated
+                    // Reset smoothing across orientation flips (e.g. ROTATION_90 <-> ROTATION_270)
+                    // so the compass snaps cleanly to the new screen frame instead of lagging.
+                    hasSmoothedAzimuth = false
+                }
+            }
+        }
+        displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
 
         fun resolveDeclination(location: Location?): Float {
             if (location == null) return cachedDeclination
@@ -106,45 +216,7 @@ class DeviceCompassObserver(private val context: Context) {
         }
 
         fun emitFromRotationMatrix() {
-            val rotation = readDisplayRotation()
-            val (axisX, axisY) = when (rotation) {
-                Surface.ROTATION_90 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
-                Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
-                Surface.ROTATION_270 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
-                else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
-            }
-            val baseMatrix = if (rotation == Surface.ROTATION_0) {
-                rawMatrix
-            } else if (SensorManager.remapCoordinateSystem(rawMatrix, axisX, axisY, displayMatrix)) {
-                displayMatrix
-            } else {
-                rawMatrix
-            }
-
-            // Hysteresis switch between flat map grip (top edge forward) and upright grip (camera forward)
-            // so tilting the phone around ~45-55° never flips or gimbal-locks the compass.
-            val zCos = abs(baseMatrix[8])
-            isUprightMode = if (isUprightMode) {
-                zCos < UPRIGHT_EXIT_Z_COS
-            } else {
-                zCos < UPRIGHT_ENTER_Z_COS
-            }
-
-            val finalMatrix = if (isUprightMode &&
-                SensorManager.remapCoordinateSystem(
-                    baseMatrix,
-                    SensorManager.AXIS_X,
-                    SensorManager.AXIS_MINUS_Z,
-                    uprightMatrix
-                )
-            ) {
-                uprightMatrix
-            } else {
-                baseMatrix
-            }
-
-            SensorManager.getOrientation(finalMatrix, orientationAngles)
-            val magneticDeg = Math.toDegrees(orientationAngles[0].toDouble())
+            val magneticDeg = computeCompassAzimuthDegrees(rawMatrix, currentRotation) ?: return
             val declination = resolveDeclination(referenceLocationProvider())
             val trueDeg = normalizeDegrees(magneticDeg + declination)
 
@@ -228,16 +300,24 @@ class DeviceCompassObserver(private val context: Context) {
 
         awaitClose {
             sensorManager.unregisterListener(listener)
+            displayManager?.unregisterDisplayListener(displayListener)
         }
     }
 
     @Suppress("DEPRECATION")
     private fun readDisplayRotation(): Int {
         return try {
-            val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-            displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-                ?: (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
-                ?: Surface.ROTATION_0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display?.rotation
+                    ?: (context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
+                        ?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                    ?: Surface.ROTATION_0
+            } else {
+                val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+                    ?: (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+                    ?: Surface.ROTATION_0
+            }
         } catch (_: Throwable) {
             Surface.ROTATION_0
         }
@@ -248,8 +328,6 @@ class DeviceCompassObserver(private val context: Context) {
     companion object {
         private const val SMOOTH_ALPHA = 0.22
         private const val MIN_EMIT_DELTA_DEG = 1.5
-        private const val UPRIGHT_ENTER_Z_COS = 0.60f
-        private const val UPRIGHT_EXIT_Z_COS = 0.70f
         private const val DECLINATION_REFRESH_DISTANCE_M = 1_000.0
         private const val DECLINATION_REFRESH_INTERVAL_MS = 5 * 60_000L
     }

@@ -1092,7 +1092,7 @@ fun rememberHomeMapCameraController(
     controller.latestLocationProvider = { latestLocation }
 
     val compassObserver = remember(context) {
-        DeviceCompassObserver(context.applicationContext)
+        DeviceCompassObserver(context)
     }
 
     var isResumed by remember {
