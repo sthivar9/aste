@@ -1,5 +1,13 @@
 package com.example.aste.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +33,12 @@ import androidx.compose.ui.unit.dp
 
 private val DirectionAccentGreen = Color(0xFF00E676)
 private val CompassNorthRed = Color(0xFFEF5350)
+
+private enum class DirectionIconState {
+    NORTH_UP,
+    FOLLOW_TRAVEL,
+    FOLLOW_COMPASS
+}
 
 /**
  * Floating map button that shows the current compass bearing and aligns the map
@@ -43,15 +58,28 @@ fun MapDirectionButton(
     inactiveIconColor: Color? = null,
     activeFillColor: Color? = null,
     shadowColor: Color = Color.Black,
-    monochrome: Boolean = false
+    monochrome: Boolean = false,
+    isCompassHeading: Boolean = false
 ) {
-    val resolvedBgModifier = backgroundModifier ?: Modifier.background(
-        if (isAlignedToTravelDirection) {
+    val fallbackBgColor by animateColorAsState(
+        targetValue = if (isAlignedToTravelDirection) {
             Color(0xFF14241C).copy(alpha = 0.92f)
         } else {
             Color(0xFF181B28).copy(alpha = 0.88f)
-        }
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "mapDirectionFallbackBg"
     )
+    val animatedActiveFill by animateColorAsState(
+        targetValue = if (monochrome && isAlignedToTravelDirection && activeFillColor != null) {
+            activeFillColor
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "mapDirectionFillColor"
+    )
+    val resolvedBgModifier = backgroundModifier ?: Modifier.background(fallbackBgColor)
     val resolvedBorderColor = borderColor ?: if (isAlignedToTravelDirection) {
         DirectionAccentGreen.copy(alpha = 0.85f)
     } else {
@@ -60,10 +88,15 @@ fun MapDirectionButton(
     val resolvedBorderWidth = if (!monochrome && isAlignedToTravelDirection) 1.5.dp else 1.dp
     val primaryColor = iconColor ?: if (isAlignedToTravelDirection) DirectionAccentGreen else Color.White.copy(alpha = 0.85f)
     val secondaryColor = inactiveIconColor ?: Color.White.copy(alpha = 0.55f)
-    val description = if (isAlignedToTravelDirection) {
-        "Travel direction locked — tap for north up"
-    } else {
-        "Align map to travel direction"
+    val description = when {
+        isAlignedToTravelDirection && isCompassHeading -> "Compass heading locked — tap for north up"
+        isAlignedToTravelDirection -> "Travel direction locked — tap for north up"
+        else -> "Align map to heading"
+    }
+    val iconState = when {
+        isAlignedToTravelDirection && isCompassHeading -> DirectionIconState.FOLLOW_COMPASS
+        isAlignedToTravelDirection -> DirectionIconState.FOLLOW_TRAVEL
+        else -> DirectionIconState.NORTH_UP
     }
 
     Box(
@@ -75,13 +108,7 @@ fun MapDirectionButton(
             )
             .clip(shape)
             .then(resolvedBgModifier)
-            .background(
-                if (monochrome && isAlignedToTravelDirection && activeFillColor != null) {
-                    activeFillColor
-                } else {
-                    Color.Transparent
-                }
-            )
+            .background(animatedActiveFill)
             .border(
                 width = resolvedBorderWidth,
                 color = resolvedBorderColor,
@@ -91,44 +118,61 @@ fun MapDirectionButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(size * 0.52f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
+        AnimatedContent(
+            targetState = iconState,
+            transitionSpec = {
+                (fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180))) togetherWith
+                    (fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)))
+            },
+            label = "mapDirectionIcon"
+        ) { currentState ->
+            Canvas(modifier = Modifier.size(size * 0.52f)) {
+                val w = this.size.width
+                val h = this.size.height
+                val cx = w / 2f
+                val cy = h / 2f
 
-            if (isAlignedToTravelDirection) {
-                // Crisp filled forward navigation arrow pointing straight up (direction of travel)
-                val arrow = Path().apply {
-                    moveTo(cx, h * 0.08f)
-                    lineTo(w * 0.82f, h * 0.86f)
-                    lineTo(cx, h * 0.66f)
-                    lineTo(w * 0.18f, h * 0.86f)
-                    close()
-                }
-                drawPath(path = arrow, color = primaryColor)
-            } else {
-                // Compass needle rotating with map bearing
-                rotate(degrees = (-bearingDegrees).toFloat()) {
-                    val northHalf = Path().apply {
-                        moveTo(cx, h * 0.08f)
-                        lineTo(w * 0.72f, cy)
-                        lineTo(w * 0.28f, cy)
-                        close()
+                when (currentState) {
+                    DirectionIconState.FOLLOW_TRAVEL,
+                    DirectionIconState.FOLLOW_COMPASS -> {
+                        // Crisp filled arrow for GPS travel direction; outlined arrow for device compass heading
+                        val arrow = Path().apply {
+                            moveTo(cx, h * 0.08f)
+                            lineTo(w * 0.82f, h * 0.86f)
+                            lineTo(cx, h * 0.66f)
+                            lineTo(w * 0.18f, h * 0.86f)
+                            close()
+                        }
+                        if (currentState == DirectionIconState.FOLLOW_COMPASS) {
+                            drawPath(path = arrow, color = primaryColor, style = Stroke(width = w * 0.09f))
+                        } else {
+                            drawPath(path = arrow, color = primaryColor)
+                        }
                     }
-                    val southHalf = Path().apply {
-                        moveTo(cx, h * 0.92f)
-                        lineTo(w * 0.72f, cy)
-                        lineTo(w * 0.28f, cy)
-                        close()
-                    }
-                    if (monochrome) {
-                        val stroke = Stroke(width = w * 0.08f)
-                        drawPath(path = southHalf, color = secondaryColor, style = stroke)
-                        drawPath(path = northHalf, color = primaryColor, style = stroke)
-                    } else {
-                        drawPath(path = northHalf, color = CompassNorthRed)
-                        drawPath(path = southHalf, color = Color.White.copy(alpha = 0.85f))
+                    DirectionIconState.NORTH_UP -> {
+                        // Compass needle rotating with map bearing
+                        rotate(degrees = (-bearingDegrees).toFloat()) {
+                            val northHalf = Path().apply {
+                                moveTo(cx, h * 0.08f)
+                                lineTo(w * 0.72f, cy)
+                                lineTo(w * 0.28f, cy)
+                                close()
+                            }
+                            val southHalf = Path().apply {
+                                moveTo(cx, h * 0.92f)
+                                lineTo(w * 0.72f, cy)
+                                lineTo(w * 0.28f, cy)
+                                close()
+                            }
+                            if (monochrome) {
+                                val stroke = Stroke(width = w * 0.08f)
+                                drawPath(path = southHalf, color = secondaryColor, style = stroke)
+                                drawPath(path = northHalf, color = primaryColor, style = stroke)
+                            } else {
+                                drawPath(path = northHalf, color = CompassNorthRed)
+                                drawPath(path = southHalf, color = Color.White.copy(alpha = 0.85f))
+                            }
+                        }
                     }
                 }
             }

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -90,7 +91,6 @@ import com.mapbox.geojson.Feature
 import com.mapbox.geojson.FeatureCollection
 import com.mapbox.geojson.LineString
 import com.mapbox.geojson.Point
-import com.mapbox.maps.CameraOptions
 import com.mapbox.maps.Style
 import com.mapbox.maps.extension.compose.ComposeMapInitOptions
 import com.mapbox.maps.extension.compose.MapEffect
@@ -105,25 +105,22 @@ import com.mapbox.maps.extension.style.sources.addSource
 import com.mapbox.maps.extension.style.sources.generated.GeoJsonSource
 import com.mapbox.maps.extension.style.sources.generated.geoJsonSource
 import com.mapbox.maps.extension.style.sources.getSourceAs
-import com.mapbox.maps.plugin.animation.MapAnimationOptions
 import com.mapbox.maps.plugin.compass.compass
 import com.mapbox.maps.plugin.gestures.OnMoveListener
 import com.mapbox.maps.plugin.gestures.OnRotateListener
 import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.locationcomponent.location
 import com.mapbox.maps.plugin.scalebar.scalebar
-import kotlin.math.abs
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.delay
 import java.util.Locale
 
 private const val TAG = "HomeScreen"
 private const val LIVE_ROUTE_SOURCE_ID = "home-live-route-source"
-private const val LIVE_ROUTE_CASING_LAYER_ID = "home-live-route-casing-layer"
+internal const val LIVE_ROUTE_CASING_LAYER_ID = "home-live-route-casing-layer"
 private const val LIVE_ROUTE_LINE_LAYER_ID = "home-live-route-line-layer"
 
 private val AccentGreen = Color(0xFF00E676)
@@ -151,6 +148,7 @@ fun HomeScreen(
     hazeState: HazeState? = null,
     viewModel: LocationViewModel = viewModel(),
     transportModeIndex: Int = 0,
+    isActive: Boolean = true,
     onSelectTransportMode: (Int) -> Unit = {},
     onOpenPowerSettings: () -> Unit = {},
     onMapLightModeChanged: (Boolean) -> Unit = {},
@@ -159,12 +157,15 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current.density
+    val isLandscapeCompact = LocalConfiguration.current.screenHeightDp < 480
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsStateWithLifecycle()
 
     var currentMapStyle by rememberSaveable { mutableStateOf(Style.DARK) }
     var isLayersSheetOpen by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
+    var mapWidthPx by remember { mutableIntStateOf(0) }
+    var mapHeightPx by remember { mutableIntStateOf(0) }
 
     fun checkLocationPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
@@ -183,10 +184,42 @@ fun HomeScreen(
     val initialLng = uiState.currentLocation?.longitude ?: -122.4194
     val initialZoom = if (uiState.currentLocation != null) 15.5 else 12.0
 
+    val initialIs3dEnabled = remember(context) { readPersisted3dEnabled(context) }
+
     val mapViewportState = rememberMapViewportState {
         setCameraOptions {
             center(Point.fromLngLat(initialLng, initialLat))
             zoom(initialZoom)
+            if (initialIs3dEnabled) {
+                pitch(DEFAULT_3D_PITCH_DEGREES)
+            }
+        }
+    }
+
+    val map3dController = rememberMap3dController(
+        mapViewportState = mapViewportState,
+        initialEnabled = initialIs3dEnabled
+    )
+    val expectedGpsIntervalMs = if (uiState.isRecordingSession) {
+        uiState.powerMode.intervalMs
+    } else {
+        HeadingThresholds.DEFAULT_GPS_INTERVAL_MS
+    }
+    val cameraController = rememberHomeMapCameraController(
+        mapViewportState = mapViewportState,
+        currentLocation = uiState.currentLocation,
+        is3dEnabled = map3dController.is3dEnabled,
+        isCompactHeight = isLandscapeCompact,
+        isRecording = uiState.isRecordingSession,
+        mapWidthPx = mapWidthPx,
+        mapHeightPx = mapHeightPx,
+        isActive = isActive,
+        expectedGpsIntervalMs = expectedGpsIntervalMs
+    )
+    DisposableEffect(map3dController, cameraController) {
+        map3dController.onPitchTransitionRequested = cameraController::onPitchTransitionRequested
+        onDispose {
+            map3dController.onPitchTransitionRequested = null
         }
     }
 
@@ -197,10 +230,6 @@ fun HomeScreen(
         )
     }
 
-    var isFollowingUser by remember { mutableStateOf(true) }
-    var isCourseUp by remember { mutableStateOf(false) }
-    var lastValidBearing by remember { mutableDoubleStateOf(0.0) }
-    var hasInitialBearing by remember { mutableStateOf(false) }
     var hasAskedNotificationPermission by remember { mutableStateOf(false) }
     var showBackgroundLocationRationale by remember { mutableStateOf(false) }
     var pendingRecordingMode by rememberSaveable { mutableStateOf<String?>(null) }
@@ -253,109 +282,11 @@ fun HomeScreen(
         }
     }
 
-    val currentMapBearing = mapViewportState.cameraState?.bearing ?: 0.0
-
-    fun shortestBearingFromCurrent(target: Double): Double {
-        return currentMapBearing + TripAnalytics.shortestAngleDeltaDegrees(currentMapBearing, target)
-    }
-
-    // Only set zoom when explicitly requested (e.g., recenter tap) so pinch-zoom is preserved while following.
-    fun animateCameraToLocation(
-        latitude: Double,
-        longitude: Double,
-        zoom: Double? = null,
-        bearing: Double? = null
-    ) {
-        val builder = CameraOptions.Builder()
-            .center(Point.fromLngLat(longitude, latitude))
-        if (zoom != null) builder.zoom(zoom)
-        if (bearing != null) builder.bearing(shortestBearingFromCurrent(bearing))
-        mapViewportState.easeTo(
-            cameraOptions = builder.build(),
-            animationOptions = MapAnimationOptions.mapAnimationOptions {
-                duration(650)
-            }
-        )
-    }
-
-    fun onDirectionButtonClick() {
-        val loc = uiState.currentLocation
-        if (!isCourseUp && abs(currentMapBearing) > 1.0) {
-            // Smoothly snap back to North-Up while keeping the tracking puck centered.
-            val builder = CameraOptions.Builder().bearing(shortestBearingFromCurrent(0.0))
-            if (loc != null && isFollowingUser) {
-                builder.center(Point.fromLngLat(loc.longitude, loc.latitude))
-            }
-            mapViewportState.easeTo(
-                cameraOptions = builder.build(),
-                animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
-            )
-        } else {
-            val enable = !isCourseUp
-            isCourseUp = enable
-            if (enable) {
-                isFollowingUser = true
-                val targetBearing = when {
-                    loc != null && loc.hasBearing() && loc.speed > 0.5f -> loc.bearing.toDouble()
-                    else -> lastValidBearing
-                }
-                lastValidBearing = targetBearing
-                hasInitialBearing = true
-                if (loc != null) {
-                    animateCameraToLocation(loc.latitude, loc.longitude, bearing = targetBearing)
-                } else {
-                    mapViewportState.easeTo(
-                        cameraOptions = CameraOptions.Builder()
-                            .bearing(shortestBearingFromCurrent(targetBearing))
-                            .build(),
-                        animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
-                    )
-                }
-            } else {
-                val builder = CameraOptions.Builder().bearing(shortestBearingFromCurrent(0.0))
-                if (loc != null) {
-                    builder.center(Point.fromLngLat(loc.longitude, loc.latitude))
-                }
-                mapViewportState.easeTo(
-                    cameraOptions = builder.build(),
-                    animationOptions = MapAnimationOptions.mapAnimationOptions { duration(600) }
-                )
-            }
-        }
-    }
-
-    LaunchedEffect(uiState.currentLocation, isFollowingUser, isCourseUp) {
-        uiState.currentLocation?.let { location ->
-            if (location.hasBearing() && location.speed > 0.5f) {
-                val rawBearing = location.bearing.toDouble()
-                lastValidBearing = if (!hasInitialBearing) {
-                    hasInitialBearing = true
-                    rawBearing
-                } else {
-                    TripAnalytics.smoothBearingDegrees(
-                        current = lastValidBearing,
-                        target = rawBearing,
-                        alpha = 0.35
-                    )
-                }
-            }
-            if (isFollowingUser) {
-                val targetBearing = if (isCourseUp) lastValidBearing else null
-                animateCameraToLocation(
-                    latitude = location.latitude,
-                    longitude = location.longitude,
-                    zoom = null,
-                    bearing = targetBearing
-                )
-            }
-        }
-    }
-
     val locationSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            isFollowingUser = true
+            cameraController.onRecenterGranted(null)
             viewModel.startForegroundLocationUpdates()
             viewModel.requestImmediateLocationFix()
             viewModel.triggerPuckRefresh()
@@ -373,7 +304,7 @@ fun HomeScreen(
         LocationServices.getSettingsClient(context)
             .checkLocationSettings(request)
             .addOnSuccessListener {
-                isFollowingUser = true
+                cameraController.onRecenterGranted(null)
                 viewModel.startForegroundLocationUpdates()
                 viewModel.requestImmediateLocationFix()
                 viewModel.triggerPuckRefresh()
@@ -401,7 +332,7 @@ fun HomeScreen(
 
         if (fineGranted || coarseGranted) {
             isLocationPermissionGranted = true
-            isFollowingUser = true
+            cameraController.onRecenterGranted(null)
             if (LocationSettingsHelper.isDeviceLocationEnabled(context)) {
                 viewModel.startForegroundLocationUpdates()
                 viewModel.requestImmediateLocationFix()
@@ -472,13 +403,10 @@ fun HomeScreen(
             return
         }
 
-        isFollowingUser = true
         viewModel.triggerPuckRefresh()
         viewModel.startForegroundLocationUpdates()
         viewModel.requestImmediateLocationFix(force = true)
-        uiState.currentLocation?.let { location ->
-            animateCameraToLocation(location.latitude, location.longitude, zoom = 15.5)
-        }
+        cameraController.onRecenterGranted(uiState.currentLocation)
     }
 
     val isLightMap = currentMapStyle == Style.LIGHT || currentMapStyle == Style.STANDARD
@@ -497,6 +425,10 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0F111A))
+            .onSizeChanged {
+                mapWidthPx = it.width
+                mapHeightPx = it.height
+            }
     ) {
         // Mapbox map rendered on TextureView so tab switches never flash white or bleed over overlays.
         // Attach hazeSource only to the map so floating glass overlays stay siblings outside the source.
@@ -517,19 +449,23 @@ fun HomeScreen(
                     mapView.compass.enabled = false
                     mapView.gestures.addOnMoveListener(object : OnMoveListener {
                         override fun onMoveBegin(detector: MoveGestureDetector) {
-                            isFollowingUser = false
+                            cameraController.onMapMoveBegin()
                         }
 
                         override fun onMove(detector: MoveGestureDetector): Boolean = false
-                        override fun onMoveEnd(detector: MoveGestureDetector) {}
+                        override fun onMoveEnd(detector: MoveGestureDetector) {
+                            cameraController.onMapMoveEnd()
+                        }
                     })
                     mapView.gestures.addOnRotateListener(object : OnRotateListener {
                         override fun onRotateBegin(detector: RotateGestureDetector) {
-                            isCourseUp = false
+                            cameraController.onMapRotateBegin()
                         }
 
                         override fun onRotate(detector: RotateGestureDetector) {}
-                        override fun onRotateEnd(detector: RotateGestureDetector) {}
+                        override fun onRotateEnd(detector: RotateGestureDetector) {
+                            cameraController.onMapRotateEnd()
+                        }
                     })
                 } catch (e: CancellationException) {
                     throw e
@@ -554,11 +490,39 @@ fun HomeScreen(
                 }
             }
 
+            // Lock pinch/tilt gesture pivot onto the puck while following so manual gestures never fling it off-axis.
+            MapEffect(cameraController.desiredPuckScreenAnchor) { mapView ->
+                try {
+                    mapView.gestures.updateSettings {
+                        focalPoint = cameraController.desiredPuckScreenAnchor
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to update gesture focalPoint", e)
+                }
+            }
+
+            Map3dEffect(
+                is3dEnabled = map3dController.is3dEnabled,
+                currentMapStyle = currentMapStyle,
+                onGesturePitchChanged = { pitch ->
+                    val prevIs3d = map3dController.is3dEnabled
+                    map3dController.syncFromCameraPitch(pitch)
+                    if (map3dController.is3dEnabled != prevIs3d) {
+                        cameraController.onShove3dThresholdCrossed(map3dController.is3dEnabled)
+                    }
+                },
+                onShoveBegin = cameraController::onMapShoveBegin,
+                onShoveEnd = cameraController::onMapShoveEnd
+            )
+
             MapEffect(
                 isLocationPermissionGranted,
                 uiState.isPulsingPuckEnabled,
                 uiState.isGpsAvailable,
-                puckRefreshTrigger
+                puckRefreshTrigger,
+                cameraController.recommendedPuckBearing
             ) { mapView ->
                 try {
                     if (isLocationPermissionGranted) {
@@ -578,6 +542,8 @@ fun HomeScreen(
                             mapView.location.updateSettings {
                                 enabled = true
                                 pulsingEnabled = uiState.isPulsingPuckEnabled
+                                puckBearingEnabled = true
+                                puckBearing = cameraController.recommendedPuckBearing
                             }
                         }
                     }
@@ -727,10 +693,25 @@ fun HomeScreen(
                             )
                         }
 
+                        Map3dToggleButton(
+                            is3dEnabled = map3dController.is3dEnabled,
+                            size = mapButtonSize,
+                            palette = palette,
+                            glassModifier = glassModifier,
+                            onClick = {
+                                val loc = if (cameraController.isFollowingUser) uiState.currentLocation else null
+                                map3dController.toggle3d(
+                                    anchorCenter = loc?.let { Point.fromLngLat(it.longitude, it.latitude) },
+                                    targetPaddingProvider = { targetIs3d -> cameraController.desiredPadding(for3d = targetIs3d) }
+                                )
+                            }
+                        )
+
                         MapDirectionButton(
-                            bearingDegrees = currentMapBearing,
-                            isAlignedToTravelDirection = isCourseUp,
-                            onClick = { onDirectionButtonClick() },
+                            bearingDegrees = cameraController.currentMapBearing,
+                            isAlignedToTravelDirection = cameraController.isHeadingFollowEnabled,
+                            isCompassHeading = cameraController.activeHeadingSource == HeadingSource.COMPASS,
+                            onClick = { cameraController.onDirectionButtonClick(uiState.currentLocation) },
                             size = mapButtonSize,
                             shape = CircleShape,
                             backgroundModifier = glassModifier,
@@ -743,7 +724,7 @@ fun HomeScreen(
                         )
 
                         RecenterCircleButton(
-                            isFollowingUser = isFollowingUser,
+                            isFollowingUser = cameraController.isFollowingUser,
                             hasLocation = uiState.currentLocation != null,
                             size = mapButtonSize,
                             palette = palette,
@@ -752,7 +733,7 @@ fun HomeScreen(
                         )
                     }
                 } else {
-                    // Portrait right-aligned column: Altitude (when available) stacked above Direction & Follow/Recenter
+                    // Portrait right-aligned column: Altitude (when available), 3D toggle, Direction & Follow/Recenter
                     Column(
                         modifier = Modifier.align(Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -767,10 +748,25 @@ fun HomeScreen(
                             )
                         }
 
+                        Map3dToggleButton(
+                            is3dEnabled = map3dController.is3dEnabled,
+                            size = mapButtonSize,
+                            palette = palette,
+                            glassModifier = glassModifier,
+                            onClick = {
+                                val loc = if (cameraController.isFollowingUser) uiState.currentLocation else null
+                                map3dController.toggle3d(
+                                    anchorCenter = loc?.let { Point.fromLngLat(it.longitude, it.latitude) },
+                                    targetPaddingProvider = { targetIs3d -> cameraController.desiredPadding(for3d = targetIs3d) }
+                                )
+                            }
+                        )
+
                         MapDirectionButton(
-                            bearingDegrees = currentMapBearing,
-                            isAlignedToTravelDirection = isCourseUp,
-                            onClick = { onDirectionButtonClick() },
+                            bearingDegrees = cameraController.currentMapBearing,
+                            isAlignedToTravelDirection = cameraController.isHeadingFollowEnabled,
+                            isCompassHeading = cameraController.activeHeadingSource == HeadingSource.COMPASS,
+                            onClick = { cameraController.onDirectionButtonClick(uiState.currentLocation) },
                             size = mapButtonSize,
                             shape = CircleShape,
                             backgroundModifier = glassModifier,
@@ -783,7 +779,7 @@ fun HomeScreen(
                         )
 
                         RecenterCircleButton(
-                            isFollowingUser = isFollowingUser,
+                            isFollowingUser = cameraController.isFollowingUser,
                             hasLocation = uiState.currentLocation != null,
                             size = mapButtonSize,
                             palette = palette,
@@ -851,7 +847,6 @@ fun HomeScreen(
         }
 
         // Floating frosted-glass Map Layers menu anchored below top-right Layers button
-        val isLandscapeCompact = LocalConfiguration.current.screenHeightDp < 480
         FloatingGlassMenu(
             visible = isLayersSheetOpen,
             onDismiss = { isLayersSheetOpen = false },
@@ -877,6 +872,14 @@ fun HomeScreen(
                     palette = palette,
                     onClick = {
                         currentMapStyle = layer.styleUri
+                        if (layer.styleUri == Style.STANDARD && !map3dController.is3dEnabled) {
+                            val loc = if (cameraController.isFollowingUser) uiState.currentLocation else null
+                            map3dController.set3dEnabled(
+                                enabled = true,
+                                anchorCenter = loc?.let { Point.fromLngLat(it.longitude, it.latitude) },
+                                targetPadding = cameraController.desiredPadding(for3d = true)
+                            )
+                        }
                         isLayersSheetOpen = false
                     }
                 )

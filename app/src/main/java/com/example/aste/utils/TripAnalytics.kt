@@ -613,10 +613,10 @@ object TripAnalytics {
     }
 
     /**
-     * Shortest signed angular delta in degrees (-180, 180] from [current] to [target].
+     * Shortest signed angular delta in degrees [-180, 180) from [current] to [target].
      */
     fun shortestAngleDeltaDegrees(current: Double, target: Double): Double {
-        return ((target - current + 540.0) % 360.0) - 180.0
+        return ((((target - current + 540.0) % 360.0) + 360.0) % 360.0) - 180.0
     }
 
     /**
