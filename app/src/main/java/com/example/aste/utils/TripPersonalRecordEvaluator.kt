@@ -3,12 +3,12 @@ package com.example.aste.utils
 import com.example.aste.data.db.entity.RideSessionEntity
 import java.util.Locale
 
-enum class PersonalRecordType(val label: String) {
-    LONGEST_DISTANCE("Longest Distance"),
-    TOP_SPEED("Top Speed"),
-    BEST_WALK_PACE("Best Walk Pace"),
-    LONGEST_DURATION("Longest Duration"),
-    BIGGEST_CLIMB("Biggest Climb")
+enum class PersonalRecordType(val label: String, val scopeNote: String) {
+    LONGEST_DISTANCE("Longest Distance", "Per transport mode"),
+    TOP_SPEED("Top Speed", "Per transport mode"),
+    BEST_WALK_PACE("Best Walk Pace", "Walk only (lower min/km wins)"),
+    LONGEST_DURATION("Longest Duration", "Per transport mode"),
+    BIGGEST_CLIMB("Biggest Climb", "Per transport mode")
 }
 
 data class PersonalRecordBadge(
@@ -19,42 +19,51 @@ data class PersonalRecordBadge(
 )
 
 data class PersonalRecordEvaluation(
+    /** True when this is the user's first qualifying trip in this transport mode. */
     val isFirstInMode: Boolean,
+    /** Numeric personal records beaten against prior eligible same-mode sessions. */
     val records: List<PersonalRecordBadge>
 ) {
+    /** Strictly true only when at least one numeric record was beaten (distinct from [isFirstInMode]). */
     val hasAnyRecord: Boolean get() = records.isNotEmpty()
 }
 
+/**
+ * Evaluates personal records strictly within the session's transport mode using
+ * [SessionQualityValidator] to exclude noisy, invalid, or sub-threshold sessions.
+ */
 object TripPersonalRecordEvaluator {
 
-    const val MIN_DISTANCE_METERS = 100.0
-    const val MIN_DURATION_SECONDS = 30L
+    const val MIN_DISTANCE_METERS = SessionQualityValidator.MIN_DISTANCE_METERS
+    const val MIN_DURATION_SECONDS = SessionQualityValidator.MIN_DURATION_SECONDS
 
     fun evaluate(
         session: RideSessionEntity,
         allSessions: List<RideSessionEntity>
     ): PersonalRecordEvaluation {
-        val priorSameMode = allSessions.filter {
-            it.transportMode == session.transportMode && it.id != session.id
+        if (!SessionQualityValidator.isEligibleSession(session)) {
+            return PersonalRecordEvaluation(isFirstInMode = false, records = emptyList())
         }
 
-        val qualifiesDistance = session.distanceMeters >= MIN_DISTANCE_METERS
-        val qualifiesDuration = session.durationSeconds >= MIN_DURATION_SECONDS
+        val priorSameMode = SessionQualityValidator.sanitizeAndOrder(allSessions)
+            .filter { candidate ->
+                candidate.transportMode == session.transportMode &&
+                    candidate.id != session.id &&
+                    isPriorOrDifferentSession(candidate, session)
+            }
 
         if (priorSameMode.isEmpty()) {
-            val isFirstQualifying = qualifiesDistance || qualifiesDuration
-            return PersonalRecordEvaluation(
-                isFirstInMode = isFirstQualifying,
-                records = emptyList()
-            )
+            return PersonalRecordEvaluation(isFirstInMode = true, records = emptyList())
         }
 
         val records = mutableListOf<PersonalRecordBadge>()
 
-        // 1. Longest Distance
-        if (qualifiesDistance) {
-            val prevMaxDist = priorSameMode.maxOf { it.distanceMeters }
-            if (session.distanceMeters > prevMaxDist) {
+        // 1. Longest Distance (strictly greater, distance-eligible)
+        if (SessionQualityValidator.isDistanceEligible(session)) {
+            val prevMaxDist = priorSameMode
+                .filter { SessionQualityValidator.isDistanceEligible(it) }
+                .maxOfOrNull { it.distanceMeters }
+            if (prevMaxDist != null && session.distanceMeters > prevMaxDist) {
                 records += PersonalRecordBadge(
                     type = PersonalRecordType.LONGEST_DISTANCE,
                     label = PersonalRecordType.LONGEST_DISTANCE.label,
@@ -64,10 +73,17 @@ object TripPersonalRecordEvaluator {
             }
         }
 
-        // 2. Top Speed
-        if (qualifiesDistance && session.maxSpeedKmH > 0.0) {
-            val prevMaxSpeed = priorSameMode.maxOf { it.maxSpeedKmH }
-            if (session.maxSpeedKmH > prevMaxSpeed) {
+        // 2. Top Speed (strictly greater, distance-eligible)
+        if (SessionQualityValidator.isDistanceEligible(session) &&
+            SessionQualityValidator.isFinitePositive(session.maxSpeedKmH)
+        ) {
+            val prevMaxSpeed = priorSameMode
+                .filter {
+                    SessionQualityValidator.isDistanceEligible(it) &&
+                        SessionQualityValidator.isFinitePositive(it.maxSpeedKmH)
+                }
+                .maxOfOrNull { it.maxSpeedKmH }
+            if (prevMaxSpeed != null && session.maxSpeedKmH > prevMaxSpeed) {
                 records += PersonalRecordBadge(
                     type = PersonalRecordType.TOP_SPEED,
                     label = PersonalRecordType.TOP_SPEED.label,
@@ -77,25 +93,34 @@ object TripPersonalRecordEvaluator {
             }
         }
 
-        // 3. Best Walk Pace (only for Walk, fastest avgSpeedKmH)
-        if (session.transportMode == "Walk" && qualifiesDistance && session.avgSpeedKmH > 0.0) {
-            val prevBestAvgSpeed = priorSameMode
-                .filter { it.distanceMeters >= MIN_DISTANCE_METERS && it.avgSpeedKmH > 0.0 }
-                .maxOfOrNull { it.avgSpeedKmH } ?: 0.0
-            if (session.avgSpeedKmH > prevBestAvgSpeed && prevBestAvgSpeed > 0.0) {
+        // 3. Best Walk Pace (Walk only; compares pace in seconds/km where LOWER is better)
+        if (session.transportMode == "Walk" &&
+            SessionQualityValidator.isDistanceEligible(session) &&
+            SessionQualityValidator.isFinitePositive(session.avgSpeedKmH)
+        ) {
+            val currentPaceSecPerKm = paceSecondsPerKm(session.avgSpeedKmH)
+            val prevBestPaceSecPerKm = priorSameMode
+                .filter {
+                    SessionQualityValidator.isDistanceEligible(it) &&
+                        SessionQualityValidator.isFinitePositive(it.avgSpeedKmH)
+                }
+                .minOfOrNull { paceSecondsPerKm(it.avgSpeedKmH) }
+            if (prevBestPaceSecPerKm != null && currentPaceSecPerKm < prevBestPaceSecPerKm) {
                 records += PersonalRecordBadge(
                     type = PersonalRecordType.BEST_WALK_PACE,
                     label = PersonalRecordType.BEST_WALK_PACE.label,
-                    previousBestFormatted = formatPace(prevBestAvgSpeed),
-                    newBestFormatted = formatPace(session.avgSpeedKmH)
+                    previousBestFormatted = formatPaceSeconds(prevBestPaceSecPerKm),
+                    newBestFormatted = formatPaceSeconds(currentPaceSecPerKm)
                 )
             }
         }
 
-        // 4. Longest Duration
-        if (qualifiesDuration) {
-            val prevMaxDuration = priorSameMode.maxOf { it.durationSeconds }
-            if (session.durationSeconds > prevMaxDuration) {
+        // 4. Longest Duration (strictly greater, duration-eligible)
+        if (SessionQualityValidator.isDurationEligible(session)) {
+            val prevMaxDuration = priorSameMode
+                .filter { SessionQualityValidator.isDurationEligible(it) }
+                .maxOfOrNull { it.durationSeconds }
+            if (prevMaxDuration != null && session.durationSeconds > prevMaxDuration) {
                 records += PersonalRecordBadge(
                     type = PersonalRecordType.LONGEST_DURATION,
                     label = PersonalRecordType.LONGEST_DURATION.label,
@@ -105,10 +130,12 @@ object TripPersonalRecordEvaluator {
             }
         }
 
-        // 5. Biggest Climb
-        if (qualifiesDistance && session.elevationGainMeters > 0.0) {
-            val prevMaxClimb = priorSameMode.maxOf { it.elevationGainMeters }
-            if (session.elevationGainMeters > prevMaxClimb) {
+        // 5. Biggest Climb (strictly greater, climb-eligible)
+        if (SessionQualityValidator.isClimbEligible(session)) {
+            val prevMaxClimb = priorSameMode
+                .filter { SessionQualityValidator.isClimbEligible(it) }
+                .maxOfOrNull { it.elevationGainMeters }
+            if (prevMaxClimb != null && session.elevationGainMeters > prevMaxClimb) {
                 records += PersonalRecordBadge(
                     type = PersonalRecordType.BIGGEST_CLIMB,
                     label = PersonalRecordType.BIGGEST_CLIMB.label,
@@ -118,11 +145,20 @@ object TripPersonalRecordEvaluator {
             }
         }
 
-        return PersonalRecordEvaluation(
-            isFirstInMode = false,
-            records = records
-        )
+        return PersonalRecordEvaluation(isFirstInMode = false, records = records)
     }
+
+    private fun isPriorOrDifferentSession(
+        candidate: RideSessionEntity,
+        current: RideSessionEntity
+    ): Boolean {
+        if (current.id > 0L && candidate.id > 0L && candidate.id == current.id) return false
+        if (candidate === current) return false
+        return candidate.startTimeMillis < current.startTimeMillis ||
+            (candidate.startTimeMillis == current.startTimeMillis && candidate.id < current.id)
+    }
+
+    internal fun paceSecondsPerKm(avgSpeedKmH: Double): Double = 3600.0 / avgSpeedKmH
 
     private fun formatDistance(meters: Double): String {
         return if (meters >= 1000.0) {
@@ -135,10 +171,10 @@ object TripPersonalRecordEvaluator {
     private fun formatSpeed(kmh: Double): String =
         String.format(Locale.US, "%.1f km/h", kmh)
 
-    private fun formatPace(avgSpeedKmH: Double): String {
-        val paceMinPerKm = 60.0 / avgSpeedKmH
-        val mins = paceMinPerKm.toInt()
-        val secs = ((paceMinPerKm - mins) * 60).toInt().coerceIn(0, 59)
+    private fun formatPaceSeconds(paceSecondsPerKm: Double): String {
+        val totalSeconds = Math.round(paceSecondsPerKm).coerceAtLeast(0L)
+        val mins = totalSeconds / 60L
+        val secs = totalSeconds % 60L
         return String.format(Locale.US, "%d:%02d /km", mins, secs)
     }
 

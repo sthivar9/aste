@@ -18,13 +18,14 @@ import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
+import com.example.aste.data.repository.CompleteTripUseCase
 import com.example.aste.data.repository.LocationRepository
+import com.example.aste.data.repository.RoomTripCompletionStore
+import com.example.aste.data.repository.TripCompletionResult
+import com.example.aste.data.repository.TripExportUseCase
 import com.example.aste.service.LocationTrackingService
-import com.example.aste.utils.AchievementEvaluator
 import com.example.aste.utils.LocationSettingsHelper
 import com.example.aste.utils.NetworkObserver
-import com.example.aste.utils.PersonalRecordEvaluation
-import com.example.aste.utils.TripPersonalRecordEvaluator
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
@@ -83,7 +84,13 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     private val db = AppDatabase.getInstance(application)
     private val achievementDao = db.achievementDao()
-    private val rideSessionDao = db.rideSessionDao()
+    private val completeTripUseCase = CompleteTripUseCase(
+        store = RoomTripCompletionStore(application, db)
+    )
+    private val tripExportUseCase = TripExportUseCase(application, db)
+
+    private val _tripSavedState = MutableStateFlow<TripSavedUiState>(TripSavedUiState.Hidden)
+    val tripSavedState: StateFlow<TripSavedUiState> = _tripSavedState.asStateFlow()
 
     val achievements: StateFlow<List<AchievementEntity>> = achievementDao.getAllAchievements()
         .stateIn(
@@ -94,19 +101,8 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
-            val existingCount = achievementDao.getAchievementCount()
-            if (existingCount == 0) {
-                val allSessions = rideSessionDao.getAllSessionsList()
-                if (allSessions.isNotEmpty()) {
-                    val backfilled = AchievementEvaluator.evaluateBackfill(
-                        allSessions = allSessions,
-                        alreadyUnlockedIds = emptySet()
-                    )
-                    if (backfilled.isNotEmpty()) {
-                        achievementDao.insertAchievements(backfilled)
-                    }
-                }
-            }
+            completeTripUseCase.reconcileAchievements()
+                .onFailure { Log.e(TAG, "Achievement reconciliation failed", it) }
         }
     }
 
@@ -392,42 +388,154 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    data class TripSavedUiData(
-        val session: RideSessionEntity,
-        val personalRecords: PersonalRecordEvaluation,
-        val unlockedAchievements: List<AchievementEntity>,
-        val activeStreakDays: Int
-    )
+    sealed interface MetadataSaveState {
+        data object Idle : MetadataSaveState
+        data object Saving : MetadataSaveState
+        data object Saved : MetadataSaveState
+        data class Error(val message: String) : MetadataSaveState
+    }
 
-    suspend fun prepareTripSavedSummary(sessionId: Long): TripSavedUiData? {
-        val session = rideSessionDao.getSessionById(sessionId) ?: return null
-        val allSessions = rideSessionDao.getAllSessionsList()
-        val prEval = TripPersonalRecordEvaluator.evaluate(session, allSessions)
-        if (prEval.hasAnyRecord || prEval.isFirstInMode) {
-            rideSessionDao.updateSession(session.copy(isPersonalRecord = true))
+    sealed interface ExportState {
+        data object Idle : ExportState
+        data object Exporting : ExportState
+        data class Error(val message: String) : ExportState
+    }
+
+    sealed interface TripSavedUiState {
+        data object Hidden : TripSavedUiState
+        data class Loading(val sessionId: Long) : TripSavedUiState
+        data class Ready(
+            val result: TripCompletionResult,
+            val metadataSaveState: MetadataSaveState = MetadataSaveState.Idle,
+            val exportState: ExportState = ExportState.Idle
+        ) : TripSavedUiState
+        data class Error(val sessionId: Long, val message: String) : TripSavedUiState
+    }
+
+    fun openTripSavedSummary(sessionId: Long) {
+        val current = _tripSavedState.value
+        if (current is TripSavedUiState.Loading && current.sessionId == sessionId) return
+        if (current is TripSavedUiState.Ready && current.result.session.id == sessionId) return
+
+        _tripSavedState.value = TripSavedUiState.Loading(sessionId)
+        viewModelScope.launch {
+            completeTripUseCase.complete(sessionId)
+                .onSuccess { result ->
+                    _tripSavedState.value = TripSavedUiState.Ready(result = result)
+                }
+                .onFailure { error ->
+                    Log.e(TAG, "Failed to complete trip $sessionId", error)
+                    _tripSavedState.value = TripSavedUiState.Error(
+                        sessionId = sessionId,
+                        message = error.message ?: "Unable to load saved trip summary."
+                    )
+                }
         }
-        val alreadyUnlocked = achievementDao.getAllAchievementsList().map { it.id }.toSet()
-        val newlyUnlocked = AchievementEvaluator.evaluateNewAchievements(
-            session = session,
-            allSessionsIncludingCurrent = allSessions,
-            alreadyUnlockedIds = alreadyUnlocked
+    }
+
+    fun restoreTripSavedSummary(sessionId: Long) {
+        if (_tripSavedState.value !is TripSavedUiState.Hidden) return
+        _tripSavedState.value = TripSavedUiState.Loading(sessionId)
+        viewModelScope.launch {
+            completeTripUseCase.loadSummary(sessionId)
+                .onSuccess { result ->
+                    _tripSavedState.value = TripSavedUiState.Ready(result = result)
+                }
+                .onFailure { error ->
+                    Log.e(TAG, "Failed to restore trip summary $sessionId", error)
+                    _tripSavedState.value = TripSavedUiState.Error(
+                        sessionId = sessionId,
+                        message = error.message ?: "Unable to restore trip summary."
+                    )
+                }
+        }
+    }
+
+    suspend fun saveTripMetadata(
+        sessionId: Long,
+        title: String?,
+        note: String?,
+        effortLevel: Int?
+    ): Result<RideSessionEntity> {
+        val currentReady = _tripSavedState.value as? TripSavedUiState.Ready
+        if (currentReady != null && currentReady.result.session.id == sessionId) {
+            _tripSavedState.value = currentReady.copy(metadataSaveState = MetadataSaveState.Saving)
+        }
+        val result = completeTripUseCase.saveMetadata(sessionId, title, note, effortLevel)
+        result
+            .onSuccess { updatedSession ->
+                val latest = _tripSavedState.value as? TripSavedUiState.Ready
+                if (latest != null && latest.result.session.id == sessionId) {
+                    _tripSavedState.value = latest.copy(
+                        result = latest.result.copy(session = updatedSession),
+                        metadataSaveState = MetadataSaveState.Saved
+                    )
+                }
+            }
+            .onFailure { error ->
+                Log.e(TAG, "Failed to save metadata for session $sessionId", error)
+                val latest = _tripSavedState.value as? TripSavedUiState.Ready
+                if (latest != null && latest.result.session.id == sessionId) {
+                    _tripSavedState.value = latest.copy(
+                        metadataSaveState = MetadataSaveState.Error(
+                            error.message ?: "Could not save trip details."
+                        )
+                    )
+                }
+            }
+        return result
+    }
+
+    suspend fun exportSummaryCardPng(
+        title: String,
+        isLight: Boolean
+    ): Result<Intent> {
+        val current = _tripSavedState.value as? TripSavedUiState.Ready
+            ?: return Result.failure(IllegalStateException("Trip summary is not ready"))
+        if (current.exportState is ExportState.Exporting) {
+            return Result.failure(IllegalStateException("Export already in progress"))
+        }
+        _tripSavedState.value = current.copy(exportState = ExportState.Exporting)
+        val result = tripExportUseCase.exportSummaryCardPng(
+            session = current.result.session,
+            title = title,
+            isLight = isLight,
+            prCount = current.result.personalRecords.records.size,
+            achievementCount = current.result.newlyUnlockedAchievements.size,
+            trackPoints = current.result.trackPoints,
+            currentStreakDays = current.result.currentStreakDays
         )
-        if (newlyUnlocked.isNotEmpty()) {
-            achievementDao.insertAchievements(newlyUnlocked)
+        updateExportState(current.result.session.id, result)
+        return result
+    }
+
+    suspend fun exportTripGpx(): Result<Intent> {
+        val current = _tripSavedState.value as? TripSavedUiState.Ready
+            ?: return Result.failure(IllegalStateException("Trip summary is not ready"))
+        if (current.exportState is ExportState.Exporting) {
+            return Result.failure(IllegalStateException("Export already in progress"))
         }
-        val streak = AchievementEvaluator.computeMaxStreakDays(allSessions)
-        return TripSavedUiData(
-            session = session,
-            personalRecords = prEval,
-            unlockedAchievements = newlyUnlocked,
-            activeStreakDays = streak
+        _tripSavedState.value = current.copy(exportState = ExportState.Exporting)
+        val result = tripExportUseCase.exportGpx(
+            session = current.result.session,
+            trackPoints = current.result.trackPoints
+        )
+        updateExportState(current.result.session.id, result)
+        return result
+    }
+
+    private fun updateExportState(sessionId: Long, result: Result<Intent>) {
+        val latest = _tripSavedState.value as? TripSavedUiState.Ready ?: return
+        if (latest.result.session.id != sessionId) return
+        _tripSavedState.value = latest.copy(
+            exportState = result.exceptionOrNull()?.let {
+                ExportState.Error(it.message ?: "Export failed. Please try again.")
+            } ?: ExportState.Idle
         )
     }
 
-    fun updateTripMetadata(sessionId: Long, title: String?, note: String?, effortLevel: Int?) {
-        viewModelScope.launch {
-            rideSessionDao.updateSessionMetadata(sessionId, title, note, effortLevel)
-        }
+    fun dismissTripSaved() {
+        _tripSavedState.value = TripSavedUiState.Hidden
     }
 
     companion object {

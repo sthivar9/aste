@@ -131,8 +131,14 @@ fun MainScreen(
             .onGloballyPositioned { rootSize = it.size }
             .background(Color(0xFF0F111A))
     ) {
-        // Main tabbed content (kept mounted so Mapbox TextureView never flashes or reloads on return)
-        var tripSavedData by remember { mutableStateOf<LocationViewModel.TripSavedUiData?>(null) }
+        val tripSavedState by viewModel.tripSavedState.collectAsStateWithLifecycle()
+        var savedTripSessionId by rememberSaveable { mutableStateOf<Long?>(null) }
+        LaunchedEffect(savedTripSessionId) {
+            val id = savedTripSessionId
+            if (id != null && tripSavedState is LocationViewModel.TripSavedUiState.Hidden) {
+                viewModel.restoreTripSavedSummary(id)
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -145,16 +151,15 @@ fun MainScreen(
                 hazeState = hazeState,
                 viewModel = viewModel,
                 transportModeIndex = selectedTransportMode,
-                isActive = selectedItem == BottomNavItem.HOME && !isShowingAnalytics,
+                isActive = selectedItem == BottomNavItem.HOME && !isShowingAnalytics && savedTripSessionId == null,
                 onSelectTransportMode = { index ->
                     selectedTransportMode = index
                 },
                 onOpenPowerSettings = { isTrackingSettingsOpen = true },
                 onMapLightModeChanged = { isHomeLightMap = it },
                 onTripSaved = { savedId ->
-                    scope.launch {
-                        tripSavedData = viewModel.prepareTripSavedSummary(savedId)
-                    }
+                    savedTripSessionId = savedId
+                    viewModel.openTripSavedSummary(savedId)
                 }
             )
 
@@ -326,43 +331,38 @@ fun MainScreen(
             }
         }
 
-        tripSavedData?.let { saved ->
+        if (tripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {
             val context = androidx.compose.ui.platform.LocalContext.current
             com.example.aste.ui.screens.home.TripSavedScreen(
-                session = saved.session,
+                uiState = tripSavedState,
                 isLightTheme = isHomeLightMap,
-                personalRecords = saved.personalRecords,
-                unlockedAchievements = saved.unlockedAchievements,
-                activeStreakDays = saved.activeStreakDays,
-                onSaveMetadata = { title, note, effort ->
-                    viewModel.updateTripMetadata(saved.session.id, title, note, effort)
+                onRetry = { sessionId ->
+                    viewModel.openTripSavedSummary(sessionId)
+                },
+                onSaveMetadata = { sessionId, title, note, effort ->
+                    viewModel.saveTripMetadata(sessionId, title, note, effort)
                 },
                 onSharePng = { title ->
-                    com.example.aste.utils.TripSummaryCardExporter.sharePngSummaryCard(
-                        context = context,
-                        session = saved.session,
-                        title = title,
-                        isLight = isHomeLightMap,
-                        prCount = saved.personalRecords.records.size,
-                        achievementCount = saved.unlockedAchievements.size
-                    )
+                    scope.launch {
+                        viewModel.exportSummaryCardPng(title = title, isLight = isHomeLightMap)
+                            .onSuccess { intent -> context.startActivity(intent) }
+                    }
                 },
                 onShareGpx = {
                     scope.launch {
-                        val pts = com.example.aste.data.db.AppDatabase.getInstance(context)
-                            .rideSessionDao()
-                            .getTrackPointsForSession(saved.session.id)
-                        com.example.aste.utils.GpxExporter.shareGpx(context, saved.session, pts)
+                        viewModel.exportTripGpx()
+                            .onSuccess { intent -> context.startActivity(intent) }
                     }
                 },
-                onViewAnalytics = {
-                    val id = saved.session.id
-                    tripSavedData = null
+                onViewAnalytics = { id ->
+                    savedTripSessionId = null
+                    viewModel.dismissTripSaved()
                     analyticsTransformOrigin = TransformOrigin.Center
                     selectedAnalyticsSessionId = id
                 },
                 onDone = {
-                    tripSavedData = null
+                    savedTripSessionId = null
+                    viewModel.dismissTripSaved()
                 }
             )
         }

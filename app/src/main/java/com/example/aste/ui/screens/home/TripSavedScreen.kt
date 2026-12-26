@@ -1,5 +1,6 @@
 package com.example.aste.ui.screens.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -47,46 +49,138 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
+import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.ui.theme.AstePalette
 import com.example.aste.ui.theme.astePaletteFor
+import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.AchievementDefinition
-import com.example.aste.utils.PersonalRecordEvaluation
-import com.example.aste.utils.TripSummaryCardExporter
+import com.example.aste.utils.GeoJsonRouteParser
+import com.example.aste.utils.SessionQualityValidator
 import com.example.aste.utils.TripSummaryTitleGenerator
+import kotlinx.coroutines.launch
 import java.util.Locale
+
+@Composable
+fun TripSavedScreen(
+    uiState: LocationViewModel.TripSavedUiState,
+    isLightTheme: Boolean,
+    onRetry: (sessionId: Long) -> Unit,
+    onSaveMetadata: suspend (sessionId: Long, title: String?, note: String?, effortLevel: Int?) -> Result<RideSessionEntity>,
+    onSharePng: (title: String) -> Unit,
+    onShareGpx: () -> Unit,
+    onViewAnalytics: (sessionId: Long) -> Unit,
+    onDone: () -> Unit
+) {
+    when (uiState) {
+        LocationViewModel.TripSavedUiState.Hidden -> Unit
+        is LocationViewModel.TripSavedUiState.Loading -> {
+            val palette = remember(isLightTheme) { astePaletteFor(isLightTheme, "Walk") }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.background),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = palette.modeAccent)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Preparing your trip summary…", color = palette.textSecondary, fontSize = 14.sp)
+                }
+            }
+        }
+        is LocationViewModel.TripSavedUiState.Error -> {
+            val palette = remember(isLightTheme) { astePaletteFor(isLightTheme, "Walk") }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.background)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = "Could not load trip summary",
+                            color = palette.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(text = uiState.message, color = palette.textSecondary, fontSize = 13.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedButton(
+                                onClick = onDone,
+                                border = BorderStroke(1.dp, palette.border)
+                            ) {
+                                Text("Close", color = palette.textPrimary)
+                            }
+                            Button(
+                                onClick = { onRetry(uiState.sessionId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.modeAccent)
+                            ) {
+                                Text("Retry")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        is LocationViewModel.TripSavedUiState.Ready -> {
+            TripSavedReadyContent(
+                state = uiState,
+                isLightTheme = isLightTheme,
+                onSaveMetadata = onSaveMetadata,
+                onSharePng = onSharePng,
+                onShareGpx = onShareGpx,
+                onViewAnalytics = onViewAnalytics,
+                onDone = onDone
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TripSavedScreen(
-    session: RideSessionEntity,
+private fun TripSavedReadyContent(
+    state: LocationViewModel.TripSavedUiState.Ready,
     isLightTheme: Boolean,
-    personalRecords: PersonalRecordEvaluation,
-    unlockedAchievements: List<AchievementEntity>,
-    activeStreakDays: Int,
-    onSaveMetadata: (title: String?, note: String?, effortLevel: Int?) -> Unit,
+    onSaveMetadata: suspend (sessionId: Long, title: String?, note: String?, effortLevel: Int?) -> Result<RideSessionEntity>,
     onSharePng: (title: String) -> Unit,
     onShareGpx: () -> Unit,
-    onViewAnalytics: () -> Unit,
+    onViewAnalytics: (sessionId: Long) -> Unit,
     onDone: () -> Unit
 ) {
+    val result = state.result
+    val session = result.session
     val palette = remember(isLightTheme, session.transportMode) {
         astePaletteFor(isLight = isLightTheme, transportMode = session.transportMode)
     }
+    val scope = rememberCoroutineScope()
 
-    val defaultTitle = remember(session.id) {
+    val defaultTitle = remember(session.id, session.title) {
         session.title?.takeIf { it.isNotBlank() }
             ?: TripSummaryTitleGenerator.generateDefaultTitle(session.transportMode, session.startTimeMillis)
     }
@@ -94,12 +188,40 @@ fun TripSavedScreen(
         TripSummaryTitleGenerator.generateGreetingHeadline(session.transportMode, session.startTimeMillis)
     }
 
-    var titleText by remember(session.id) { mutableStateOf(defaultTitle) }
-    var noteText by remember(session.id) { mutableStateOf(session.note.orEmpty()) }
-    var effortLevel by remember(session.id) { mutableStateOf(session.effortLevel) }
-    var detailsExpanded by remember { mutableStateOf(false) }
+    var titleText by rememberSaveable(session.id) { mutableStateOf(defaultTitle) }
+    var noteText by rememberSaveable(session.id) { mutableStateOf(session.note.orEmpty()) }
+    var effortLevel by rememberSaveable(session.id) { mutableStateOf(session.effortLevel) }
+    var isDirty by rememberSaveable(session.id) { mutableStateOf(false) }
+    var detailsExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
+
+    val isSaving = state.metadataSaveState is LocationViewModel.MetadataSaveState.Saving
+    val isExporting = state.exportState is LocationViewModel.ExportState.Exporting
+    val isBusy = isSaving || isExporting
+
+    fun persistAndThen(action: () -> Unit) {
+        if (isBusy) return
+        if (!isDirty) {
+            action()
+            return
+        }
+        scope.launch {
+            onSaveMetadata(
+                session.id,
+                titleText,
+                noteText,
+                effortLevel
+            ).onSuccess {
+                isDirty = false
+                action()
+            }
+        }
+    }
+
+    BackHandler {
+        persistAndThen(onDone)
+    }
 
     LaunchedEffect(session.id) {
         visible = true
@@ -136,18 +258,12 @@ fun TripSavedScreen(
                     )
                 }
                 IconButton(
-                    onClick = {
-                        onSaveMetadata(
-                            titleText.trim().ifBlank { null },
-                            noteText.trim().ifBlank { null },
-                            effortLevel
-                        )
-                        onDone()
-                    }
+                    enabled = !isBusy,
+                    onClick = { persistAndThen(onDone) }
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Done",
+                        contentDescription = "Save and close trip summary",
                         tint = palette.textPrimary
                     )
                 }
@@ -166,7 +282,7 @@ fun TripSavedScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Hero centerpiece: Route preview card + Hero distance
+            // Hero centerpiece: Route preview card (with aspect-ratio-preserving silhouette) + Hero distance
             Surface(
                 color = palette.surface,
                 shape = RoundedCornerShape(24.dp),
@@ -176,16 +292,18 @@ fun TripSavedScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     RouteSilhouetteCanvas(
                         routeGeoJson = session.routeGeoJson,
+                        trackPoints = result.trackPoints,
                         palette = palette,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(160.dp)
+                            .height(168.dp)
+                            .semantics { contentDescription = "${session.transportMode} route preview" }
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     val heroDistance = if (session.distanceMeters >= 1000.0) {
                         String.format(Locale.US, "%.2f km", session.distanceMeters / 1000.0)
                     } else {
-                        String.format(Locale.US, "%.0f m", session.distanceMeters)
+                        String.format(Locale.US, "%.0f m", session.distanceMeters.coerceAtLeast(0.0))
                     }
                     Text(
                         text = heroDistance,
@@ -194,7 +312,7 @@ fun TripSavedScreen(
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = titleText,
+                        text = titleText.ifBlank { defaultTitle },
                         color = palette.textSecondary,
                         fontSize = 14.sp
                     )
@@ -203,46 +321,76 @@ fun TripSavedScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // 6-Stat Grid
+            // Stats Grid (includes distinct Current vs Longest Streak)
             val avgOrPaceLabel = if (session.transportMode == "Walk") "Avg Pace" else "Avg Speed"
             val avgOrPaceValue = if (session.transportMode == "Walk" && session.avgSpeedKmH > 0.0) {
-                val pace = 60.0 / session.avgSpeedKmH
-                val m = pace.toInt()
-                val s = ((pace - m) * 60).toInt().coerceIn(0, 59)
-                String.format(Locale.US, "%d:%02d /km", m, s)
+                val totalSeconds = Math.round(3600.0 / session.avgSpeedKmH).coerceAtLeast(0L)
+                String.format(Locale.US, "%d:%02d /km", totalSeconds / 60L, totalSeconds % 60L)
             } else {
-                String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH)
+                String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH.coerceAtLeast(0.0))
             }
-            val durMins = session.durationSeconds / 60
+            val durHours = session.durationSeconds / 3600
+            val durMins = (session.durationSeconds % 3600) / 60
             val durSecs = session.durationSeconds % 60
-            val durText = String.format(Locale.US, "%dm %02ds", durMins, durSecs)
+            val durText = if (durHours > 0) {
+                String.format(Locale.US, "%dh %02dm", durHours, durMins)
+            } else {
+                String.format(Locale.US, "%dm %02ds", durMins, durSecs)
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatCell("Duration", durText, palette, Modifier.weight(1f))
                     StatCell(avgOrPaceLabel, avgOrPaceValue, palette, Modifier.weight(1f))
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    StatCell("Max Speed", String.format(Locale.US, "%.1f km/h", session.maxSpeedKmH), palette, Modifier.weight(1f))
-                    StatCell("Climb", String.format(Locale.US, "%.0f m", session.elevationGainMeters), palette, Modifier.weight(1f))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatCell("Max Speed", String.format(Locale.US, "%.1f km/h", session.maxSpeedKmH.coerceAtLeast(0.0)), palette, Modifier.weight(1f))
+                    StatCell("Climb", String.format(Locale.US, "%.0f m", session.elevationGainMeters.coerceAtLeast(0.0)), palette, Modifier.weight(1f))
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    StatCell("Distance", String.format(Locale.US, "%.2f km", session.distanceMeters / 1000.0), palette, Modifier.weight(1f))
-                    StatCell("Active Streak", "$activeStreakDays day${if (activeStreakDays == 1) "" else "s"}", palette, Modifier.weight(1f))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatCell(
+                        "Current Streak",
+                        "${result.currentStreakDays} day${if (result.currentStreakDays == 1) "" else "s"}",
+                        palette,
+                        Modifier.weight(1f)
+                    )
+                    StatCell(
+                        "Longest Streak",
+                        "${result.longestStreakDays} day${if (result.longestStreakDays == 1) "" else "s"}",
+                        palette,
+                        Modifier.weight(1f)
+                    )
                 }
             }
 
-            // Personal Records section
-            if (personalRecords.isFirstInMode || personalRecords.hasAnyRecord) {
+            // First-in-mode badge (calm milestone, distinct from numeric Personal Records)
+            if (result.personalRecords.isFirstInMode) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    color = palette.modeAccentSoft,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, palette.modeAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "First ${session.transportMode} Logged",
+                            color = palette.modeAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Your baseline is set — future ${session.transportMode.lowercase(Locale.US)} trips will track personal records against this.",
+                            color = palette.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+
+            // Numeric Personal Records section
+            if (result.personalRecords.hasAnyRecord) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Surface(
                     color = palette.prGoldSoft,
@@ -252,14 +400,18 @@ fun TripSavedScreen(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (personalRecords.isFirstInMode) "First ${session.transportMode} Recorded" else "New Personal Records",
+                            text = "New Personal Records",
                             color = palette.prGold,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        personalRecords.records.forEach { pr ->
+                        result.personalRecords.records.forEach { pr ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics {
+                                        contentDescription = "${pr.label}: ${pr.previousBestFormatted ?: "none"} to ${pr.newBestFormatted}"
+                                    },
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(pr.label, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -276,7 +428,7 @@ fun TripSavedScreen(
             }
 
             // Newly Unlocked Achievements
-            if (unlockedAchievements.isNotEmpty()) {
+            if (result.newlyUnlockedAchievements.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Surface(
                     color = palette.surface,
@@ -295,11 +447,14 @@ fun TripSavedScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            unlockedAchievements.forEach { ach ->
+                            result.newlyUnlockedAchievements.forEach { ach ->
                                 val def = AchievementDefinition.fromId(ach.id)
                                 Surface(
                                     color = palette.modeAccentSoft,
-                                    shape = RoundedCornerShape(999.dp)
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "${def?.title ?: ach.id}: ${def?.description.orEmpty()}"
+                                    }
                                 ) {
                                     Text(
                                         text = def?.title ?: ach.id,
@@ -315,7 +470,7 @@ fun TripSavedScreen(
                 }
             }
 
-            // Inline Collapsible Trip Details Card
+            // Inline Collapsible Trip Details Card with explicit save/error states & bounded inputs
             Spacer(modifier = Modifier.height(16.dp))
             Surface(
                 color = palette.surface,
@@ -331,15 +486,31 @@ fun TripSavedScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Trip Details (Title, Effort, Note)",
-                            color = palette.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Column {
+                            Text(
+                                text = "Trip Details (Title, Effort, Note)",
+                                color = palette.textPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val statusLabel = when (val s = state.metadataSaveState) {
+                                LocationViewModel.MetadataSaveState.Idle -> if (isDirty) "Unsaved changes" else null
+                                LocationViewModel.MetadataSaveState.Saving -> "Saving…"
+                                LocationViewModel.MetadataSaveState.Saved -> if (isDirty) "Unsaved changes" else "Saved"
+                                is LocationViewModel.MetadataSaveState.Error -> s.message
+                            }
+                            if (statusLabel != null) {
+                                val statusColor = if (state.metadataSaveState is LocationViewModel.MetadataSaveState.Error) {
+                                    palette.prGold
+                                } else {
+                                    palette.textSecondary
+                                }
+                                Text(text = statusLabel, color = statusColor, fontSize = 11.sp)
+                            }
+                        }
                         Icon(
                             imageVector = if (detailsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = null,
+                            contentDescription = if (detailsExpanded) "Collapse trip details" else "Expand trip details",
                             tint = palette.textSecondary
                         )
                     }
@@ -349,11 +520,12 @@ fun TripSavedScreen(
                         OutlinedTextField(
                             value = titleText,
                             onValueChange = {
-                                titleText = it
-                                onSaveMetadata(it.trim().ifBlank { null }, noteText.trim().ifBlank { null }, effortLevel)
+                                titleText = it.take(SessionQualityValidator.MAX_TITLE_LENGTH)
+                                isDirty = true
                             },
-                            label = { Text("Title") },
+                            label = { Text("Title (${titleText.length}/${SessionQualityValidator.MAX_TITLE_LENGTH})") },
                             singleLine = true,
+                            enabled = !isSaving,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = palette.textPrimary,
                                 unfocusedTextColor = palette.textPrimary,
@@ -372,13 +544,10 @@ fun TripSavedScreen(
                                 val selected = effortLevel == level
                                 FilterChip(
                                     selected = selected,
+                                    enabled = !isSaving,
                                     onClick = {
                                         effortLevel = if (selected) null else level
-                                        onSaveMetadata(
-                                            titleText.trim().ifBlank { null },
-                                            noteText.trim().ifBlank { null },
-                                            effortLevel
-                                        )
+                                        isDirty = true
                                     },
                                     label = { Text(label, fontSize = 12.sp) },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -393,12 +562,13 @@ fun TripSavedScreen(
                         OutlinedTextField(
                             value = noteText,
                             onValueChange = {
-                                noteText = it
-                                onSaveMetadata(titleText.trim().ifBlank { null }, it.trim().ifBlank { null }, effortLevel)
+                                noteText = it.take(SessionQualityValidator.MAX_NOTE_LENGTH)
+                                isDirty = true
                             },
-                            label = { Text("Note (optional)") },
+                            label = { Text("Note (${noteText.length}/${SessionQualityValidator.MAX_NOTE_LENGTH})") },
                             minLines = 2,
                             maxLines = 4,
+                            enabled = !isSaving,
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = palette.textPrimary,
                                 unfocusedTextColor = palette.textPrimary,
@@ -407,37 +577,62 @@ fun TripSavedScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { persistAndThen {} },
+                            enabled = isDirty && !isSaving,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.modeAccent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (isSaving) "Saving…" else "Save Details")
+                        }
                     }
                 }
             }
 
+            if (state.exportState is LocationViewModel.ExportState.Error) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = state.exportState.message,
+                    color = palette.prGold,
+                    fontSize = 12.sp
+                )
+            }
+
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Actions: Primary Share Summary Card + Secondary View Analytics
+            // Primary Share Action
             Button(
                 onClick = { showShareDialog = true },
+                enabled = !isBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = palette.modeAccent),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
             ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Share Summary Card", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                if (isExporting) {
+                    CircularProgressIndicator(
+                        color = palette.background,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Preparing Share…", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                } else {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share Summary Card", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
             OutlinedButton(
-                onClick = {
-                    onSaveMetadata(
-                        titleText.trim().ifBlank { null },
-                        noteText.trim().ifBlank { null },
-                        effortLevel
-                    )
-                    onViewAnalytics()
-                },
+                onClick = { persistAndThen { onViewAnalytics(session.id) } },
+                enabled = !isBusy,
                 border = BorderStroke(1.dp, palette.border),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -455,12 +650,23 @@ fun TripSavedScreen(
         AlertDialog(
             onDismissRequest = { showShareDialog = false },
             title = { Text("Share Trip") },
-            text = { Text("Choose how you'd like to share this trip.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Choose how you'd like to share this trip.")
+                    Text(
+                        text = "Privacy note: Route previews and GPX files may reveal home, work, or other frequently visited places.",
+                        fontSize = 12.sp,
+                        color = palette.textSecondary
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(
+                    enabled = !isBusy,
                     onClick = {
                         showShareDialog = false
-                        onSharePng(titleText.trim().ifBlank { defaultTitle })
+                        val shareTitle = titleText.trim().ifBlank { defaultTitle }
+                        persistAndThen { onSharePng(shareTitle) }
                     }
                 ) {
                     Text("PNG Summary Card")
@@ -468,9 +674,10 @@ fun TripSavedScreen(
             },
             dismissButton = {
                 TextButton(
+                    enabled = !isBusy,
                     onClick = {
                         showShareDialog = false
-                        onShareGpx()
+                        persistAndThen(onShareGpx)
                     }
                 ) {
                     Text("GPX File")
@@ -504,51 +711,62 @@ private fun StatCell(
 @Composable
 private fun RouteSilhouetteCanvas(
     routeGeoJson: String,
+    trackPoints: List<TrackPointEntity>,
     palette: AstePalette,
     modifier: Modifier = Modifier
 ) {
-    val points = remember(routeGeoJson) {
-        TripSummaryCardExporter.parseGeoJsonPoints(routeGeoJson)
+    val segments = remember(routeGeoJson, trackPoints) {
+        GeoJsonRouteParser.resolveRouteSegments(routeGeoJson, trackPoints)
     }
     Box(
         modifier = modifier
             .background(palette.surfaceElevated, RoundedCornerShape(16.dp))
-            .padding(16.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (points.size < 2) {
+        if (segments.isEmpty()) {
             Text("Route preview unavailable", color = palette.textSecondary, fontSize = 12.sp)
         } else {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val minLat = points.minOf { it.first }
-                val maxLat = points.maxOf { it.first }
-                val minLon = points.minOf { it.second }
-                val maxLon = points.maxOf { it.second }
-                val latSpan = (maxLat - minLat).coerceAtLeast(1e-5)
-                val lonSpan = (maxLon - minLon).coerceAtLeast(1e-5)
-
-                val path = Path()
-                var startOffset = Offset.Zero
-                var endOffset = Offset.Zero
-
-                points.forEachIndexed { idx, (lat, lon) ->
-                    val x = ((lon - minLon) / lonSpan).toFloat() * size.width
-                    val y = size.height - ((lat - minLat) / latSpan).toFloat() * size.height
-                    if (idx == 0) {
-                        path.moveTo(x, y)
-                        startOffset = Offset(x, y)
-                    } else {
-                        path.lineTo(x, y)
-                        endOffset = Offset(x, y)
+                val projected = GeoJsonRouteParser.projectSegmentsToBox(
+                    segments = segments,
+                    width = size.width,
+                    height = size.height,
+                    padding = 8.dp.toPx()
+                )
+                projected.forEach { seg ->
+                    if (seg.size >= 2) {
+                        val path = Path()
+                        seg.forEachIndexed { idx, pt ->
+                            if (idx == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = palette.modeAccent,
+                            style = Stroke(
+                                width = 5.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
                     }
                 }
-                drawPath(
-                    path = path,
-                    color = palette.modeAccent,
-                    style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-                drawCircle(color = palette.modeAccent, radius = 5.dp.toPx(), center = startOffset)
-                drawCircle(color = palette.textPrimary, radius = 5.dp.toPx(), center = endOffset)
+                val startPt = projected.firstOrNull()?.firstOrNull()
+                val endPt = projected.lastOrNull()?.lastOrNull()
+                startPt?.let {
+                    drawCircle(
+                        color = palette.modeAccent,
+                        radius = 5.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(it.x, it.y)
+                    )
+                }
+                endPt?.let {
+                    drawCircle(
+                        color = palette.textPrimary,
+                        radius = 5.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(it.x, it.y)
+                    )
+                }
             }
         }
     }

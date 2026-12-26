@@ -1,15 +1,20 @@
 package com.example.aste.utils
 
-import java.time.Instant
-import java.time.ZoneId
+import java.util.Calendar
+import java.util.TimeZone
 
+/**
+ * Generates calm time-of-day headlines and default trip titles (API 24+ compatible).
+ */
 object TripSummaryTitleGenerator {
 
     fun timeOfDayLabel(
         startTimeMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        timeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        val hour = Instant.ofEpochMilli(startTimeMillis).atZone(zoneId).hour
+        val hour = Calendar.getInstance(timeZone).apply {
+            timeInMillis = startTimeMillis
+        }.get(Calendar.HOUR_OF_DAY)
         return when (hour) {
             in 5..11 -> "Morning"
             in 12..16 -> "Afternoon"
@@ -28,9 +33,9 @@ object TripSummaryTitleGenerator {
     fun generateDefaultTitle(
         transportMode: String,
         startTimeMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        timeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        val tod = timeOfDayLabel(startTimeMillis, zoneId)
+        val tod = timeOfDayLabel(startTimeMillis, timeZone)
         val noun = modeNoun(transportMode)
         return "$tod $noun"
     }
@@ -38,10 +43,12 @@ object TripSummaryTitleGenerator {
     fun generateGreetingHeadline(
         transportMode: String,
         startTimeMillis: Long,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        timeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        val hour = Instant.ofEpochMilli(startTimeMillis).atZone(zoneId).hour
-        val title = generateDefaultTitle(transportMode, startTimeMillis, zoneId)
+        val hour = Calendar.getInstance(timeZone).apply {
+            timeInMillis = startTimeMillis
+        }.get(Calendar.HOUR_OF_DAY)
+        val title = generateDefaultTitle(transportMode, startTimeMillis, timeZone)
         return when (hour) {
             in 5..11 -> "$title saved — Well done"
             in 12..16 -> "$title saved"
