@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.db.entity.RideSessionEntity
+import com.example.aste.ui.components.AchievementsShelfCard
 import com.example.aste.ui.screens.profile.components.CompactPillRow
 import com.example.aste.ui.screens.profile.components.DistanceTrendCard
 import com.example.aste.ui.screens.profile.components.EditGoalDialog
@@ -69,6 +70,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {}
 ) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val achievements by viewModel.achievements.collectAsStateWithLifecycle()
     val profileName by viewModel.profileName.collectAsStateWithLifecycle()
     val weeklyGoalKm by viewModel.weeklyGoalKm.collectAsStateWithLifecycle()
 
@@ -195,6 +197,8 @@ fun ProfileScreen(
                         onTripSelected = onTripSelected,
                         onOriginCaptured = onTripOriginChanged
                     )
+
+                    AchievementsShelfCard(achievements = achievements)
                 }
             }
         }

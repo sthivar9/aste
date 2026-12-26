@@ -132,6 +132,8 @@ fun MainScreen(
             .background(Color(0xFF0F111A))
     ) {
         // Main tabbed content (kept mounted so Mapbox TextureView never flashes or reloads on return)
+        var tripSavedData by remember { mutableStateOf<LocationViewModel.TripSavedUiData?>(null) }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -151,15 +153,7 @@ fun MainScreen(
                 onMapLightModeChanged = { isHomeLightMap = it },
                 onTripSaved = { savedId ->
                     scope.launch {
-                        val result = snackbarHostState.showSnackbar(
-                            message = "Trip saved",
-                            actionLabel = "View",
-                            duration = SnackbarDuration.Long
-                        )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            analyticsTransformOrigin = TransformOrigin.Center
-                            selectedAnalyticsSessionId = savedId
-                        }
+                        tripSavedData = viewModel.prepareTripSavedSummary(savedId)
                     }
                 }
             )
@@ -330,6 +324,47 @@ fun MainScreen(
                     onDeleted = { selectedAnalyticsSessionId = null }
                 )
             }
+        }
+
+        tripSavedData?.let { saved ->
+            val context = androidx.compose.ui.platform.LocalContext.current
+            com.example.aste.ui.screens.home.TripSavedScreen(
+                session = saved.session,
+                isLightTheme = isHomeLightMap,
+                personalRecords = saved.personalRecords,
+                unlockedAchievements = saved.unlockedAchievements,
+                activeStreakDays = saved.activeStreakDays,
+                onSaveMetadata = { title, note, effort ->
+                    viewModel.updateTripMetadata(saved.session.id, title, note, effort)
+                },
+                onSharePng = { title ->
+                    com.example.aste.utils.TripSummaryCardExporter.sharePngSummaryCard(
+                        context = context,
+                        session = saved.session,
+                        title = title,
+                        isLight = isHomeLightMap,
+                        prCount = saved.personalRecords.records.size,
+                        achievementCount = saved.unlockedAchievements.size
+                    )
+                },
+                onShareGpx = {
+                    scope.launch {
+                        val pts = com.example.aste.data.db.AppDatabase.getInstance(context)
+                            .rideSessionDao()
+                            .getTrackPointsForSession(saved.session.id)
+                        com.example.aste.utils.GpxExporter.shareGpx(context, saved.session, pts)
+                    }
+                },
+                onViewAnalytics = {
+                    val id = saved.session.id
+                    tripSavedData = null
+                    analyticsTransformOrigin = TransformOrigin.Center
+                    selectedAnalyticsSessionId = id
+                },
+                onDone = {
+                    tripSavedData = null
+                }
+            )
         }
 
         // Floating frosted-glass Tracking & Power menu anchored below top-right button

@@ -6,17 +6,19 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 
 @Database(
-    entities = [RideSessionEntity::class, TrackPointEntity::class],
-    version = 3,
+    entities = [RideSessionEntity::class, TrackPointEntity::class, AchievementEntity::class],
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun rideSessionDao(): RideSessionDao
+    abstract fun achievementDao(): AchievementDao
 
     companion object {
         @Volatile
@@ -68,6 +70,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `title` TEXT")
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `note` TEXT")
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `effortLevel` INTEGER")
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `isPersonalRecord` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `achievements` (
+                        `id` TEXT NOT NULL,
+                        `unlockedAtMillis` INTEGER NOT NULL,
+                        `sessionId` INTEGER,
+                        `valueSnapshot` TEXT,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`sessionId`) REFERENCES `ride_sessions`(`id`)
+                            ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_achievements_sessionId` ON `achievements` (`sessionId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -75,7 +102,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "aste_ride_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

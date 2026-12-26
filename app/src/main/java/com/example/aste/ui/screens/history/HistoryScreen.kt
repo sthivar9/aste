@@ -503,7 +503,7 @@ fun TripHistoryCard(
                         modifier = Modifier.size(19.dp)
                     )
                     Text(
-                        text = "${session.transportMode} Trip",
+                        text = session.title?.takeIf { it.isNotBlank() } ?: "${session.transportMode} Trip",
                         fontSize = 16.sp,
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,

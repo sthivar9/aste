@@ -12,14 +12,19 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aste.data.db.AppDatabase
+import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
 import com.example.aste.data.repository.LocationRepository
 import com.example.aste.service.LocationTrackingService
+import com.example.aste.utils.AchievementEvaluator
 import com.example.aste.utils.LocationSettingsHelper
 import com.example.aste.utils.NetworkObserver
+import com.example.aste.utils.PersonalRecordEvaluation
+import com.example.aste.utils.TripPersonalRecordEvaluator
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
@@ -75,6 +80,35 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     private val _puckRefreshTrigger = MutableStateFlow(0)
     val puckRefreshTrigger: StateFlow<Int> = _puckRefreshTrigger.asStateFlow()
+
+    private val db = AppDatabase.getInstance(application)
+    private val achievementDao = db.achievementDao()
+    private val rideSessionDao = db.rideSessionDao()
+
+    val achievements: StateFlow<List<AchievementEntity>> = achievementDao.getAllAchievements()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    init {
+        viewModelScope.launch {
+            val existingCount = achievementDao.getAchievementCount()
+            if (existingCount == 0) {
+                val allSessions = rideSessionDao.getAllSessionsList()
+                if (allSessions.isNotEmpty()) {
+                    val backfilled = AchievementEvaluator.evaluateBackfill(
+                        allSessions = allSessions,
+                        alreadyUnlockedIds = emptySet()
+                    )
+                    if (backfilled.isNotEmpty()) {
+                        achievementDao.insertAchievements(backfilled)
+                    }
+                }
+            }
+        }
+    }
 
     private var isAppInForeground = false
     private var isForegroundCallbackRegistered = false
@@ -355,6 +389,44 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             getApplication<Application>().startService(intent)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to stop tracking service", e)
+        }
+    }
+
+    data class TripSavedUiData(
+        val session: RideSessionEntity,
+        val personalRecords: PersonalRecordEvaluation,
+        val unlockedAchievements: List<AchievementEntity>,
+        val activeStreakDays: Int
+    )
+
+    suspend fun prepareTripSavedSummary(sessionId: Long): TripSavedUiData? {
+        val session = rideSessionDao.getSessionById(sessionId) ?: return null
+        val allSessions = rideSessionDao.getAllSessionsList()
+        val prEval = TripPersonalRecordEvaluator.evaluate(session, allSessions)
+        if (prEval.hasAnyRecord || prEval.isFirstInMode) {
+            rideSessionDao.updateSession(session.copy(isPersonalRecord = true))
+        }
+        val alreadyUnlocked = achievementDao.getAllAchievementsList().map { it.id }.toSet()
+        val newlyUnlocked = AchievementEvaluator.evaluateNewAchievements(
+            session = session,
+            allSessionsIncludingCurrent = allSessions,
+            alreadyUnlockedIds = alreadyUnlocked
+        )
+        if (newlyUnlocked.isNotEmpty()) {
+            achievementDao.insertAchievements(newlyUnlocked)
+        }
+        val streak = AchievementEvaluator.computeMaxStreakDays(allSessions)
+        return TripSavedUiData(
+            session = session,
+            personalRecords = prEval,
+            unlockedAchievements = newlyUnlocked,
+            activeStreakDays = streak
+        )
+    }
+
+    fun updateTripMetadata(sessionId: Long, title: String?, note: String?, effortLevel: Int?) {
+        viewModelScope.launch {
+            rideSessionDao.updateSessionMetadata(sessionId, title, note, effortLevel)
         }
     }
 

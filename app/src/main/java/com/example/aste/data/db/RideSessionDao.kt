@@ -19,6 +19,9 @@ interface RideSessionDao {
     @Update
     suspend fun updateSession(session: RideSessionEntity)
 
+    @Query("UPDATE ride_sessions SET title = :title, note = :note, effortLevel = :effortLevel WHERE id = :sessionId")
+    suspend fun updateSessionMetadata(sessionId: Long, title: String?, note: String?, effortLevel: Int?)
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertTrackPoints(points: List<TrackPointEntity>)
 
