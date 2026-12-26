@@ -64,6 +64,20 @@ data class ReplaySample(
     val nearestIndex: Int
 )
 
+data class AccelerationStats(
+    val peakAccelerationMs2: Double = 0.0,
+    val peakDecelerationMs2: Double = 0.0,
+    val avgAccelerationMs2: Double = 0.0,
+    val avgDecelerationMs2: Double = 0.0,
+    val hardAccelCount: Int = 0,
+    val hardBrakeCount: Int = 0,
+    val peakAccelIndex: Int? = null,
+    val peakDecelIndex: Int? = null
+) {
+    val hasData: Boolean
+        get() = peakAccelerationMs2 > 0.0 || peakDecelerationMs2 > 0.0
+}
+
 object TripAnalytics {
 
     // Green -> Yellow -> Orange -> Red gradient stops
@@ -650,4 +664,76 @@ object TripAnalytics {
         }
         return result
     }
+
+    /**
+     * Computes acceleration and deceleration statistics (in m/s²) for Car and Bike trips.
+     * Skips duplicate/tiny timestamps (< 0.5 s), large GPS gaps (> 15 s), and implausible spikes (> 15 m/s²).
+     */
+    fun computeAccelerationStats(points: List<EnrichedTrackPoint>): AccelerationStats {
+        if (points.size < 2) return AccelerationStats()
+
+        var peakAccel = 0.0
+        var peakDecel = 0.0
+        var peakAccelIdx: Int? = null
+        var peakDecelIdx: Int? = null
+        var accelSum = 0.0
+        var accelCount = 0
+        var decelSum = 0.0
+        var decelCount = 0
+        var hardAccelCount = 0
+        var hardBrakeCount = 0
+
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            val dtSec = (curr.point.timestampMillis - prev.point.timestampMillis) / 1000.0
+            if (dtSec < MIN_ACCEL_DELTA_SECONDS || dtSec > MAX_ACCEL_DELTA_SECONDS) continue
+
+            val dvMs = (curr.effectiveSpeedKmH - prev.effectiveSpeedKmH) / 3.6
+            if (!dvMs.isFinite()) continue
+            val accelMs2 = dvMs / dtSec
+            if (!accelMs2.isFinite() || kotlin.math.abs(accelMs2) > MAX_PLAUSIBLE_ACCEL_MS2) continue
+
+            if (accelMs2 > peakAccel) {
+                peakAccel = accelMs2
+                peakAccelIdx = curr.index
+            }
+            if (accelMs2 < -peakDecel) {
+                peakDecel = -accelMs2
+                peakDecelIdx = curr.index
+            }
+
+            if (accelMs2 >= MEANINGFUL_ACCEL_MS2) {
+                accelSum += accelMs2
+                accelCount++
+            } else if (accelMs2 <= -MEANINGFUL_ACCEL_MS2) {
+                decelSum += -accelMs2
+                decelCount++
+            }
+
+            if (accelMs2 >= HARD_ACCEL_THRESHOLD_MS2) hardAccelCount++
+            if (accelMs2 <= -HARD_BRAKE_THRESHOLD_MS2) hardBrakeCount++
+        }
+
+        return AccelerationStats(
+            peakAccelerationMs2 = peakAccel,
+            peakDecelerationMs2 = peakDecel,
+            avgAccelerationMs2 = if (accelCount > 0) accelSum / accelCount else 0.0,
+            avgDecelerationMs2 = if (decelCount > 0) decelSum / decelCount else 0.0,
+            hardAccelCount = hardAccelCount,
+            hardBrakeCount = hardBrakeCount,
+            peakAccelIndex = peakAccelIdx,
+            peakDecelIndex = peakDecelIdx
+        )
+    }
+
+    fun formatAccelerationValue(valueMs2: Double): String =
+        String.format(Locale.US, "%.2f", valueMs2.coerceAtLeast(0.0))
+
+    private const val MIN_ACCEL_DELTA_SECONDS = 0.5
+    private const val MAX_ACCEL_DELTA_SECONDS = 15.0
+    private const val MAX_PLAUSIBLE_ACCEL_MS2 = 15.0
+    private const val MEANINGFUL_ACCEL_MS2 = 0.3
+    private const val HARD_ACCEL_THRESHOLD_MS2 = 3.0
+    private const val HARD_BRAKE_THRESHOLD_MS2 = 3.5
 }

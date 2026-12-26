@@ -344,3 +344,128 @@ private fun ZoneLegend(color: Color, title: String, range: String) {
         )
     }
 }
+
+@Composable
+internal fun AccelerationStatsSection(
+    stats: com.example.aste.utils.AccelerationStats,
+    animFraction: Float,
+    onJumpToIndex: (Int) -> Unit
+) {
+    val cardShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = "Acceleration & Braking",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(Color(0xFF171A26))
+                .border(1.dp, Color.White.copy(alpha = 0.08f), cardShape)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TypoStatCell(
+                    label = "Peak Accel",
+                    value = "+${TripAnalytics.formatAccelerationValue(stats.peakAccelerationMs2 * animFraction)}",
+                    unit = "m/s²",
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (stats.peakAccelIndex != null) {
+                                Modifier.clickable { onJumpToIndex(stats.peakAccelIndex) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+                TypoStatCell(
+                    label = "Peak Braking",
+                    value = "-${TripAnalytics.formatAccelerationValue(stats.peakDecelerationMs2 * animFraction)}",
+                    unit = "m/s²",
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(
+                            if (stats.peakDecelIndex != null) {
+                                Modifier.clickable { onJumpToIndex(stats.peakDecelIndex) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                TypoStatCell(
+                    label = "Avg Accel",
+                    value = "+${TripAnalytics.formatAccelerationValue(stats.avgAccelerationMs2 * animFraction)}",
+                    unit = "m/s²",
+                    modifier = Modifier.weight(1f)
+                )
+                TypoStatCell(
+                    label = "Avg Braking",
+                    value = "-${TripAnalytics.formatAccelerationValue(stats.avgDecelerationMs2 * animFraction)}",
+                    unit = "m/s²",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                EventCountPill(
+                    label = "Hard Accel",
+                    count = stats.hardAccelCount,
+                    accent = Color(TripAnalytics.COLOR_ORANGE),
+                    modifier = Modifier.weight(1f)
+                )
+                EventCountPill(
+                    label = "Hard Braking",
+                    count = stats.hardBrakeCount,
+                    accent = Color(TripAnalytics.COLOR_RED),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EventCountPill(
+    label: String,
+    count: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.72f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "$count",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent
+        )
+    }
+}

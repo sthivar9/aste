@@ -311,6 +311,7 @@ object LocationRepository {
 
         if (!accepted.isAccurateForRecording) return
 
+        val fixTimeMillis = accepted.location.time.takeIf { it > 0L } ?: nowMillis
         val recorded = sessionAccumulator.recordSample(
             latitude = accepted.location.latitude,
             longitude = accepted.location.longitude,
@@ -318,6 +319,7 @@ object LocationRepository {
             rawAltitudeMeters = accepted.rawAltitudeMeters,
             filteredAltitudeMeters = accepted.filteredAltitudeMeters,
             nowMillis = nowMillis,
+            fixTimeMillis = fixTimeMillis,
             onOutlierRejected = { message -> Log.w(TAG, message) }
         ) ?: return
 

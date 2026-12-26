@@ -490,6 +490,19 @@ fun TripAnalyticsScreen(
                                     animFraction = anim
                                 )
                             }
+                            if ((session.transportMode == "Car" || session.transportMode == "Bike") &&
+                                analyticsData.accelerationStats.hasData
+                            ) {
+                                item {
+                                    com.example.aste.ui.screens.history.components.AccelerationStatsSection(
+                                        stats = analyticsData.accelerationStats,
+                                        animFraction = anim,
+                                        onJumpToIndex = { idx ->
+                                            replay.jumpToIndex(idx, enrichedPoints.size)
+                                        }
+                                    )
+                                }
+                            }
                             item { HorizontalDivider(color = Color.White.copy(alpha = 0.08f)) }
                         }
 

@@ -40,7 +40,8 @@ class SessionQualityValidatorTest {
         assertFalse(SessionQualityValidator.isEligibleSession(session(elevationGainMeters = -1.0)))
         assertFalse(SessionQualityValidator.isEligibleSession(session(avgSpeedKmH = Double.NaN)))
         assertFalse(SessionQualityValidator.isEligibleSession(session(mode = "Walk", maxSpeedKmH = 30.0)))
-        assertFalse(SessionQualityValidator.isEligibleSession(session(mode = "Bike", maxSpeedKmH = 95.0)))
+        assertTrue(SessionQualityValidator.isEligibleSession(session(mode = "Bike", maxSpeedKmH = 180.0)))
+        assertFalse(SessionQualityValidator.isEligibleSession(session(mode = "Bike", maxSpeedKmH = 215.0)))
         assertTrue(SessionQualityValidator.isEligibleSession(session(mode = "Car", maxSpeedKmH = 110.0)))
     }
 

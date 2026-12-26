@@ -64,7 +64,7 @@ object TripStatsCalculator {
     /** Maximum plausible speed (km/h) per transport mode to reject GPS teleport/jump outliers. */
     fun maxPlausibleSpeedKmH(mode: String): Double = when (mode) {
         "Walk" -> 25.0
-        "Bike" -> 80.0
+        "Bike" -> 200.0
         "Car" -> 220.0
         else -> 220.0
     }
