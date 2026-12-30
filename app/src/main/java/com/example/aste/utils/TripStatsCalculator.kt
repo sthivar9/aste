@@ -118,8 +118,7 @@ object TripStatsCalculator {
         var maxSpeed = 0.0
         var minAlt = Double.MAX_VALUE
         var maxAlt = -Double.MAX_VALUE
-        var elevGain = 0.0
-        var lastValidAlt: Double? = null
+        val elevationGainTracker = ElevationGainTracker(thresholdMeters = MIN_ELEVATION_GAIN_METERS)
 
         val first = sorted.first()
         if (first.speedKmH in 0.0..maxModeSpeed && first.speedKmH > maxSpeed) {
@@ -128,7 +127,7 @@ object TripStatsCalculator {
         if (first.altitudeMeters != 0.0) {
             minAlt = first.altitudeMeters
             maxAlt = first.altitudeMeters
-            lastValidAlt = first.altitudeMeters
+            elevationGainTracker.add(first.altitudeMeters)
         }
 
         var lastPosPoint = first
@@ -153,16 +152,7 @@ object TripStatsCalculator {
             if (curr.altitudeMeters != 0.0) {
                 if (curr.altitudeMeters < minAlt) minAlt = curr.altitudeMeters
                 if (curr.altitudeMeters > maxAlt) maxAlt = curr.altitudeMeters
-
-                val baseline = lastValidAlt
-                if (baseline == null) {
-                    lastValidAlt = curr.altitudeMeters
-                } else if (curr.altitudeMeters < baseline) {
-                    lastValidAlt = curr.altitudeMeters
-                } else if (curr.altitudeMeters - baseline >= MIN_ELEVATION_GAIN_METERS) {
-                    elevGain += curr.altitudeMeters - baseline
-                    lastValidAlt = curr.altitudeMeters
-                }
+                elevationGainTracker.add(curr.altitudeMeters)
             }
         }
 
@@ -185,7 +175,7 @@ object TripStatsCalculator {
             maxSpeedKmH = maxSpeed,
             minElevationMeters = if (minAlt != Double.MAX_VALUE) minAlt else 0.0,
             maxElevationMeters = if (maxAlt != -Double.MAX_VALUE) maxAlt else 0.0,
-            elevationGainMeters = elevGain
+            elevationGainMeters = elevationGainTracker.totalGainMeters
         )
     }
 

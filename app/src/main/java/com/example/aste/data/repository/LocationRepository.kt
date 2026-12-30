@@ -10,12 +10,17 @@ import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
+import com.example.aste.data.remote.OpenMeteoElevationClient
 import com.example.aste.utils.TripStatsCalculator
+import com.example.aste.utils.calculateElevationGain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -27,7 +32,7 @@ private const val TAG = "LocationRepository"
 
 /**
  * Facade coordinating location validation, active session accumulation, track-point batching,
- * crash recovery, and reactive UI state streams.
+ * crash recovery, post-trip DEM elevation correction, and reactive UI state streams.
  */
 object LocationRepository {
 
@@ -36,6 +41,10 @@ object LocationRepository {
 
     private val _sessions = MutableStateFlow<List<RideSessionEntity>>(emptyList())
     val sessions: StateFlow<List<RideSessionEntity>> = _sessions.asStateFlow()
+
+    private val _elevationUpdatedSessionId = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+    /** Emits a session ID whenever post-trip Open-Meteo DEM elevation correction finishes updating Room. */
+    val elevationUpdatedSessionId: SharedFlow<Long> = _elevationUpdatedSessionId.asSharedFlow()
 
     @Volatile private var database: AppDatabase? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -285,8 +294,18 @@ object LocationRepository {
         }
     }
 
-    fun updateLocation(location: Location, context: Context? = null) {
-        val accepted = when (val result = fixProcessor.process(location)) {
+    fun updateLocation(
+        location: Location,
+        context: Context? = null,
+        baroRelativeDeltaMeters: Double? = null
+    ) {
+        val currentState = _uiState.value
+        val activeMode = if (currentState.isRecordingSession) currentState.recordingTransportMode else "Walk"
+        val accepted = when (val result = fixProcessor.process(
+            location = location,
+            transportMode = activeMode,
+            baroRelativeDeltaMeters = baroRelativeDeltaMeters
+        )) {
             FixValidationResult.RejectedDuplicate -> return
             is FixValidationResult.Accepted -> result
         }
@@ -419,6 +438,11 @@ object LocationRepository {
                     )
 
                     onSaved?.let { cb -> mainHandler.post { cb(snapshot.sessionId) } }
+
+                    // Non-blocking background DEM correction using Open-Meteo Copernicus 90m elevation API.
+                    launch(Dispatchers.IO) {
+                        enrichSessionWithDemElevation(snapshot.sessionId)
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "stopRecordingAndSave DB write failed", e)
                     onFailed?.let { cb -> mainHandler.post { cb() } }
@@ -435,6 +459,44 @@ object LocationRepository {
                     liveRoutePoints = emptyList()
                 )
             }
+        }
+    }
+
+    /**
+     * Fetches true terrain elevations from Open-Meteo for the saved session's track points,
+     * recalculates min/max/climb with shared hysteresis (`3.0m`), updates Room atomically,
+     * and notifies open Trip Complete / Analytics screens. Silently keeps filtered GPS
+     * altitudes if offline or if the request fails/times out.
+     */
+    private suspend fun enrichSessionWithDemElevation(sessionId: Long) {
+        val dao = db()?.rideSessionDao() ?: return
+        runCatching {
+            val points = dao.getTrackPointsForSession(sessionId)
+            if (points.size < 2) return
+            val enrichedPoints = OpenMeteoElevationClient.enrichTrackPoints(points) ?: return
+
+            val elevations = enrichedPoints.map { it.altitudeMeters }.filter { it.isFinite() }
+            if (elevations.isEmpty()) return
+
+            val minElev = elevations.minOrNull() ?: 0.0
+            val maxElev = elevations.maxOrNull() ?: 0.0
+            val elevGain = calculateElevationGain(elevations)
+
+            dao.applyDemElevationUpdate(
+                sessionId = sessionId,
+                updatedPoints = enrichedPoints,
+                minElev = minElev,
+                maxElev = maxElev,
+                elevGain = elevGain
+            )
+            _elevationUpdatedSessionId.tryEmit(sessionId)
+            Log.i(
+                TAG,
+                "DEM elevation applied for session $sessionId: min=%.1fm max=%.1fm climb=%.1fm"
+                    .format(minElev, maxElev, elevGain)
+            )
+        }.onFailure { error ->
+            Log.w(TAG, "DEM elevation enrichment skipped for session $sessionId: ${error.message}")
         }
     }
 

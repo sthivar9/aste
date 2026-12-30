@@ -43,6 +43,32 @@ interface RideSessionDao {
     @Query("DELETE FROM track_points WHERE sessionId = :sessionId")
     suspend fun deleteTrackPointsForSession(sessionId: Long)
 
+    @Update
+    suspend fun updateTrackPoints(points: List<TrackPointEntity>)
+
+    @Query(
+        "UPDATE ride_sessions SET minElevationMeters = :minElev, maxElevationMeters = :maxElev, " +
+            "elevationGainMeters = :elevGain WHERE id = :sessionId"
+    )
+    suspend fun updateSessionElevationStats(
+        sessionId: Long,
+        minElev: Double,
+        maxElev: Double,
+        elevGain: Double
+    )
+
+    @Transaction
+    suspend fun applyDemElevationUpdate(
+        sessionId: Long,
+        updatedPoints: List<TrackPointEntity>,
+        minElev: Double,
+        maxElev: Double,
+        elevGain: Double
+    ) {
+        updateTrackPoints(updatedPoints)
+        updateSessionElevationStats(sessionId, minElev, maxElev, elevGain)
+    }
+
     @Transaction
     suspend fun deleteSessionWithPoints(sessionId: Long) {
         deleteTrackPointsForSession(sessionId)
