@@ -50,6 +50,7 @@ class LocationTrackingService : Service() {
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private lateinit var notificationManager: NotificationManager
     private var trackingWakeLock: PowerManager.WakeLock? = null
+    private var barometerHelper: BarometerElevationHelper? = null
 
     private val locationHandlerThread = HandlerThread("LocationCallbackThread")
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -91,8 +92,18 @@ class LocationTrackingService : Service() {
             } else {
                 locations
             }
-            for (location in ordered) {
-                LocationRepository.updateLocation(location, this@LocationTrackingService)
+            for ((idx, location) in ordered.withIndex()) {
+                // Apply the accumulated barometer delta once on the latest fix in a batch.
+                val baroDelta = if (idx == ordered.lastIndex) {
+                    barometerHelper?.consumeRelativeDeltaMeters()
+                } else {
+                    null
+                }
+                LocationRepository.updateLocation(
+                    location = location,
+                    context = this@LocationTrackingService,
+                    baroRelativeDeltaMeters = baroDelta
+                )
             }
         }
 
@@ -110,6 +121,7 @@ class LocationTrackingService : Service() {
             PowerManager.PARTIAL_WAKE_LOCK,
             "aste:tracking_wakelock"
         )?.apply { setReferenceCounted(false) }
+        barometerHelper = BarometerElevationHelper(this)
         locationHandlerThread.start()
         createNotificationChannel()
     }
@@ -250,7 +262,13 @@ class LocationTrackingService : Service() {
             )
             activeSamplingProfile = profile
             isLocationUpdatesPaused = false
-            updateWakeLock(shouldHold = state.isRecordingSession && !state.isPaused)
+            val shouldRunBarometer = state.isRecordingSession && !state.isPaused
+            updateWakeLock(shouldHold = shouldRunBarometer)
+            if (shouldRunBarometer) {
+                barometerHelper?.start()
+            } else {
+                barometerHelper?.stop()
+            }
             Log.i(
                 TAG,
                 "Registered GPS updates: interval=${profile.intervalMs}ms, min=${profile.minUpdateIntervalMs}ms, " +
@@ -273,6 +291,7 @@ class LocationTrackingService : Service() {
             isLocationUpdatesPaused = true
             activeSamplingProfile = null
             updateWakeLock(shouldHold = false)
+            barometerHelper?.stop()
             Log.i(TAG, "Paused GPS updates to save battery while session is paused")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pause fused location updates", e)
@@ -344,7 +363,13 @@ class LocationTrackingService : Service() {
                     if (desired != activeSamplingProfile) {
                         registerFusedLocationUpdates(currentIntervalMs, state)
                     } else {
-                        updateWakeLock(shouldHold = state.isRecordingSession && !state.isPaused)
+                        val shouldHold = state.isRecordingSession && !state.isPaused
+                        updateWakeLock(shouldHold = shouldHold)
+                        if (shouldHold) {
+                            barometerHelper?.start()
+                        } else {
+                            barometerHelper?.stop()
+                        }
                     }
                 }
                 val sig = buildSignature(state)
@@ -370,6 +395,7 @@ class LocationTrackingService : Service() {
     private fun failAndStop() {
         isTrackingStarted = false
         activeSamplingProfile = null
+        barometerHelper?.stop()
         updateWakeLock(shouldHold = false)
         unregisterProviderReceiver()
         notificationObserverJob?.cancel()
@@ -385,6 +411,7 @@ class LocationTrackingService : Service() {
         } finally {
             isTrackingStarted = false
             activeSamplingProfile = null
+            barometerHelper?.stop()
             updateWakeLock(shouldHold = false)
             unregisterProviderReceiver()
             notificationObserverJob?.cancel()
@@ -404,6 +431,7 @@ class LocationTrackingService : Service() {
         }
         isTrackingStarted = false
         activeSamplingProfile = null
+        barometerHelper?.stop()
         updateWakeLock(shouldHold = false)
         unregisterProviderReceiver()
         notificationObserverJob?.cancel()

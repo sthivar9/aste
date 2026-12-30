@@ -1,7 +1,7 @@
 package com.example.aste.data.repository
 
 import com.example.aste.data.db.entity.TrackPointEntity
-import com.example.aste.utils.AltitudeFilter
+import com.example.aste.utils.ElevationGainTracker
 import com.example.aste.utils.TripStatsCalculator
 
 /**
@@ -51,14 +51,13 @@ internal class ActiveSessionAccumulator(
     private var hasLastRecordedPoint = false
     private var lastRecordedTimeMillis: Long? = null
     private var lastRecordedFixTimeMillis: Long? = null
-    private var lastValidAltitudeMeters: Double? = null
+    private val elevationGainTracker = ElevationGainTracker()
     private var consecutiveOutliers = mutableListOf<Triple<Double, Double, Pair<Long, Double>>>()
 
     private var totalDistanceMeters = 0.0
     private var maxSpeedKmH = 0.0
     private var minElevationMeters = Double.MAX_VALUE
     private var maxElevationMeters = -Double.MAX_VALUE
-    private var elevationGainMeters = 0.0
 
     private val liveRouteBuffer = mutableListOf<Pair<Double, Double>>()
 
@@ -76,13 +75,12 @@ internal class ActiveSessionAccumulator(
             hasLastRecordedPoint = false
             lastRecordedTimeMillis = null
             lastRecordedFixTimeMillis = null
-            lastValidAltitudeMeters = null
+            elevationGainTracker.reset()
             consecutiveOutliers.clear()
             totalDistanceMeters = 0.0
             maxSpeedKmH = 0.0
             minElevationMeters = Double.MAX_VALUE
             maxElevationMeters = -Double.MAX_VALUE
-            elevationGainMeters = 0.0
             liveRouteBuffer.clear()
         }
     }
@@ -117,7 +115,8 @@ internal class ActiveSessionAccumulator(
         hasLastRecordedPoint = false
         lastRecordedTimeMillis = null
         lastRecordedFixTimeMillis = null
-        lastValidAltitudeMeters = null
+        // Preserve already-accumulated climb across pause while clearing anchor so pause jumps are ignored.
+        elevationGainTracker.clearAnchor()
         consecutiveOutliers.clear()
         PendingSessionRecord(
             sessionId = currentSessionId,
@@ -218,14 +217,7 @@ internal class ActiveSessionAccumulator(
         if (filteredAltitudeMeters != null) {
             if (filteredAltitudeMeters < minElevationMeters) minElevationMeters = filteredAltitudeMeters
             if (filteredAltitudeMeters > maxElevationMeters) maxElevationMeters = filteredAltitudeMeters
-
-            val baseline = lastValidAltitudeMeters
-            if (baseline == null || filteredAltitudeMeters < baseline) {
-                lastValidAltitudeMeters = filteredAltitudeMeters
-            } else if (filteredAltitudeMeters - baseline >= AltitudeFilter.MIN_FILTERED_ELEVATION_GAIN_METERS) {
-                elevationGainMeters += filteredAltitudeMeters - baseline
-                lastValidAltitudeMeters = filteredAltitudeMeters
-            }
+            elevationGainTracker.add(filteredAltitudeMeters)
         }
 
         val trackPoint = TrackPointEntity(
@@ -280,7 +272,7 @@ internal class ActiveSessionAccumulator(
             maxSpeedKmH = maxSpeedKmH,
             minElevationMeters = minElevationMeters,
             maxElevationMeters = maxElevationMeters,
-            elevationGainMeters = elevationGainMeters
+            elevationGainMeters = elevationGainTracker.totalGainMeters
         )
     }
 

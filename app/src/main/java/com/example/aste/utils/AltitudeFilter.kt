@@ -3,13 +3,73 @@ package com.example.aste.utils
 import kotlin.math.abs
 
 /**
- * Pure-JVM altitude quality filter and spike smoother.
+ * Stateful hysteresis tracker for elevation gain (climb) calculation.
  *
- * - Rejects unreliable altitude readings (zero sentinel, non-finite, or vertical accuracy worse
- *   than [MAX_VERTICAL_ACCURACY_METERS] on API 26+).
- * - Applies a 5-sample sliding median filter to eliminate sudden GPS altitude spikes.
- * - Optional exponential moving average (EMA) smoothing on top of the median output when
- *   [emaAlpha] is provided in `(0.0, 1.0)`.
+ * Only accumulates climb when the altitude rises at least [thresholdMeters] above the current
+ * anchor, and resets the anchor downward when descending by at least [thresholdMeters].
+ * Prevents flat trips from accumulating fake climb from tiny GPS or barometric fluctuations.
+ */
+class ElevationGainTracker(
+    private val thresholdMeters: Double = AltitudeFilter.MIN_FILTERED_ELEVATION_GAIN_METERS
+) {
+    private var lastElevationAnchor: Double? = null
+    var totalGainMeters: Double = 0.0
+        private set
+
+    fun add(altitudeMeters: Double) {
+        if (!altitudeMeters.isFinite() || altitudeMeters == 0.0) return
+        val anchor = lastElevationAnchor
+        if (anchor == null) {
+            lastElevationAnchor = altitudeMeters
+            return
+        }
+        val delta = altitudeMeters - anchor
+        when {
+            delta >= thresholdMeters -> {
+                totalGainMeters += delta
+                lastElevationAnchor = altitudeMeters
+            }
+            -delta >= thresholdMeters -> {
+                lastElevationAnchor = altitudeMeters
+            }
+        }
+    }
+
+    /** Clears the current anchor while keeping accumulated climb (e.g., on pause/resume). */
+    fun clearAnchor() {
+        lastElevationAnchor = null
+    }
+
+    fun reset() {
+        lastElevationAnchor = null
+        totalGainMeters = 0.0
+    }
+}
+
+/**
+ * Shared pure-JVM helper calculating cumulative elevation gain (climb) with hysteresis.
+ * Used identically by both live trip recording and post-trip DEM recalculation.
+ */
+fun calculateElevationGain(
+    altitudes: List<Double>,
+    thresholdMeters: Double = AltitudeFilter.MIN_FILTERED_ELEVATION_GAIN_METERS
+): Double {
+    val tracker = ElevationGainTracker(thresholdMeters = thresholdMeters)
+    for (alt in altitudes) {
+        tracker.add(alt)
+    }
+    return tracker.totalGainMeters
+}
+
+/**
+ * Pure-JVM stateful altitude quality filter and spike smoother.
+ *
+ * Pipeline stages:
+ * 1. Validity & accuracy gate (rejects null/non-finite/0.0 sentinel and vertical accuracy > 20m).
+ * 2. Vertical speed outlier rejection (> 3.5 m/s for Walk/Bike, > 8.0 m/s for Car).
+ * 3. Sliding median filter (window of 5) to suppress sudden spikes/drops.
+ * 4. Optional barometer delta fusion when `Sensor.TYPE_PRESSURE` data is supplied.
+ * 5. Exponential Moving Average (EMA) smoothing (`alpha = 0.25`).
  */
 class AltitudeFilter(
     private val windowSize: Int = DEFAULT_WINDOW_SIZE,
@@ -18,46 +78,111 @@ class AltitudeFilter(
 ) {
     private val window = ArrayDeque<Double>(windowSize)
     private var smoothedValue: Double? = null
+    private var lastAcceptedRawAltitude: Double? = null
+    private var lastAcceptedTimestampMillis: Long? = null
+    private var consecutiveVerticalOutliers = 0
 
     /**
-     * Feeds a raw altitude measurement (meters) and optional vertical accuracy (meters, API 26+).
-     *
-     * Returns the filtered altitude if this reading is usable (or the last filtered value if
-     * available when a noisy reading is rejected), or `null` if no reliable altitude exists yet.
+     * Backwards-compatible overload without timestamps or barometer fusion.
      */
-    fun process(rawAltitudeMeters: Double?, verticalAccuracyMeters: Float?): Double? {
+    fun process(rawAltitudeMeters: Double?, verticalAccuracyMeters: Float?): Double? =
+        process(
+            rawAltitudeMeters = rawAltitudeMeters,
+            verticalAccuracyMeters = verticalAccuracyMeters,
+            timestampMillis = null,
+            transportMode = "Walk",
+            baroRelativeDeltaMeters = null
+        )
+
+    /**
+     * Feeds a raw (preferring MSL on API 34+) altitude sample and returns the filtered altitude,
+     * holding the last valid smoothed altitude whenever a noisy/outlier reading is rejected.
+     */
+    fun process(
+        rawAltitudeMeters: Double?,
+        verticalAccuracyMeters: Float?,
+        timestampMillis: Long? = null,
+        transportMode: String = "Walk",
+        baroRelativeDeltaMeters: Double? = null
+    ): Double? {
         if (!isReliableAltitude(rawAltitudeMeters, verticalAccuracyMeters, maxVerticalAccuracyMeters)) {
             return smoothedValue
         }
 
         val alt = rawAltitudeMeters!!
+
+        // Vertical speed outlier rejection (e.g., discards sudden 20m satellite-switch cliffs).
+        val prevAlt = lastAcceptedRawAltitude
+        val prevTime = lastAcceptedTimestampMillis
+        if (prevAlt != null && prevTime != null && timestampMillis != null && timestampMillis > prevTime) {
+            val deltaSeconds = (timestampMillis - prevTime) / 1000.0
+            val verticalSpeedMps = abs(alt - prevAlt) / deltaSeconds
+            val maxSpeedMps = maxVerticalSpeedMps(transportMode)
+            if (verticalSpeedMps > maxSpeedMps) {
+                consecutiveVerticalOutliers++
+                if (consecutiveVerticalOutliers < REANCHOR_OUTLIER_COUNT) {
+                    return smoothedValue
+                }
+                // Persistent shift across multiple consecutive fixes — re-anchor cleanly.
+                window.clear()
+                consecutiveVerticalOutliers = 0
+            } else {
+                consecutiveVerticalOutliers = 0
+            }
+        }
+
+        lastAcceptedRawAltitude = alt
+        if (timestampMillis != null && timestampMillis > 0L) {
+            lastAcceptedTimestampMillis = timestampMillis
+        }
+
         if (window.size >= windowSize) {
             window.removeFirst()
         }
         window.addLast(alt)
 
         val median = computeMedian(window)
+        val previousSmoothed = smoothedValue
+        val fusedTarget = if (baroRelativeDeltaMeters != null && baroRelativeDeltaMeters.isFinite() && previousSmoothed != null) {
+            // Complementary fusion: crisp short-term barometer delta + drift-correcting GPS median.
+            BARO_WEIGHT * (previousSmoothed + baroRelativeDeltaMeters) + (1.0 - BARO_WEIGHT) * median
+        } else {
+            median
+        }
+
         val filtered = when {
-            emaAlpha == null || smoothedValue == null -> median
-            else -> emaAlpha * median + (1.0 - emaAlpha) * smoothedValue!!
+            emaAlpha == null || previousSmoothed == null -> fusedTarget
+            else -> emaAlpha * fusedTarget + (1.0 - emaAlpha) * previousSmoothed
         }
         smoothedValue = filtered
         return filtered
     }
 
-    /** Clears sliding window and smoothed state (e.g., on recording start or resume). */
+    /** Clears sliding window, outlier counters, and smoothed state (e.g., on trip start or resume). */
     fun reset() {
         window.clear()
         smoothedValue = null
+        lastAcceptedRawAltitude = null
+        lastAcceptedTimestampMillis = null
+        consecutiveVerticalOutliers = 0
     }
 
     fun currentFilteredAltitude(): Double? = smoothedValue
 
     companion object {
         const val DEFAULT_WINDOW_SIZE = 5
-        const val MAX_VERTICAL_ACCURACY_METERS = 15f
-        const val DEFAULT_EMA_ALPHA = 0.55
+        const val MAX_VERTICAL_ACCURACY_METERS = 20f
+        const val DEFAULT_EMA_ALPHA = 0.25
         const val MIN_FILTERED_ELEVATION_GAIN_METERS = 3.0
+        const val MAX_VERTICAL_SPEED_WALK_BIKE_MPS = 3.5
+        const val MAX_VERTICAL_SPEED_CAR_MPS = 8.0
+        private const val BARO_WEIGHT = 0.70
+        private const val REANCHOR_OUTLIER_COUNT = 3
+
+        fun maxVerticalSpeedMps(transportMode: String): Double = when (transportMode) {
+            "Car" -> MAX_VERTICAL_SPEED_CAR_MPS
+            else -> MAX_VERTICAL_SPEED_WALK_BIKE_MPS
+        }
 
         /**
          * Returns true when [altitudeMeters] is finite, non-zero, and meets vertical accuracy

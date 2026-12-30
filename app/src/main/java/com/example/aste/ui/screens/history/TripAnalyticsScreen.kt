@@ -132,9 +132,17 @@ fun TripAnalyticsScreen(
         )
     }
 
+    var activeSession by remember(session.id) { mutableStateOf(session) }
+    LaunchedEffect(session) {
+        if (session.id == activeSession.id) {
+            activeSession = session
+        }
+    }
+
     LaunchedEffect(session.id) {
         isLoading = true
         val details = viewModel.getSessionDetails(session.id)
+        details.first?.let { activeSession = it }
         val loadedPoints = details.second
         val computed = withContext(Dispatchers.Default) {
             computeTripAnalyticsData(
@@ -146,6 +154,26 @@ fun TripAnalyticsScreen(
         trackPoints = loadedPoints
         analyticsData = computed
         isLoading = false
+    }
+
+    // Automatically refresh the elevation curve and climb stats when Open-Meteo DEM enrichment finishes.
+    LaunchedEffect(session.id, viewModel) {
+        viewModel.elevationUpdatedSessionId.collect { updatedId ->
+            if (updatedId == session.id) {
+                val details = viewModel.getSessionDetails(session.id)
+                details.first?.let { activeSession = it }
+                val refreshedPoints = details.second
+                val computed = withContext(Dispatchers.Default) {
+                    computeTripAnalyticsData(
+                        trackPoints = refreshedPoints,
+                        transportMode = session.transportMode,
+                        fallbackDurationSeconds = session.durationSeconds
+                    )
+                }
+                trackPoints = refreshedPoints
+                analyticsData = computed
+            }
+        }
     }
 
     val enrichedPoints = analyticsData.enrichedPoints
@@ -445,7 +473,7 @@ fun TripAnalyticsScreen(
                                     } else {
                                         TypoStatCell(
                                             label = "Elev. Gain",
-                                            value = if (hasElevation) String.format(Locale.US, "%.0f", session.elevationGainMeters * anim) else "--",
+                                            value = if (hasElevation) String.format(Locale.US, "%.0f", activeSession.elevationGainMeters * anim) else "--",
                                             unit = if (hasElevation) "m" else "",
                                             modifier = Modifier.weight(1f)
                                         )

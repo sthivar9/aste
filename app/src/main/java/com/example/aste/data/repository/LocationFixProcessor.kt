@@ -22,8 +22,8 @@ internal sealed interface FixValidationResult {
 }
 
 /**
- * Performs monotonic timestamp/elapsed-realtime deduplication, altitude smoothing,
- * and horizontal accuracy gating for incoming [Location] fixes.
+ * Performs monotonic timestamp/elapsed-realtime deduplication, MSL altitude extraction (API 34+),
+ * vertical-speed & accuracy-gated altitude smoothing, and horizontal accuracy gating.
  */
 internal class LocationFixProcessor(
     private val altitudeFilter: AltitudeFilter = AltitudeFilter()
@@ -33,20 +33,15 @@ internal class LocationFixProcessor(
     private var lastAcceptedTimeMillis: Long? = null
     private var lastAcceptedLocation: Location? = null
 
-    fun process(location: Location): FixValidationResult {
+    fun process(
+        location: Location,
+        transportMode: String = "Walk",
+        baroRelativeDeltaMeters: Double? = null
+    ): FixValidationResult {
         val newElapsedNanos = location.elapsedRealtimeNanos.takeIf { it > 0L }
         val newTimeMillis = location.time.takeIf { it > 0L }
 
-        val rawAlt = if (location.hasAltitude() && location.altitude != 0.0 && location.altitude.isFinite()) {
-            location.altitude
-        } else {
-            null
-        }
-        val verticalAccuracy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
-            location.verticalAccuracyMeters
-        } else {
-            null
-        }
+        val (rawAlt, verticalAccuracy) = extractPreferredAltitude(location)
 
         val filteredAlt = synchronized(lock) {
             val distFromLastAccepted = lastAcceptedLocation?.let { prev ->
@@ -68,7 +63,13 @@ internal class LocationFixProcessor(
             lastAcceptedElapsedNanos = newElapsedNanos
             lastAcceptedTimeMillis = newTimeMillis
             lastAcceptedLocation = location
-            altitudeFilter.process(rawAlt, verticalAccuracy)
+            altitudeFilter.process(
+                rawAltitudeMeters = rawAlt,
+                verticalAccuracyMeters = verticalAccuracy,
+                timestampMillis = newTimeMillis ?: (newElapsedNanos?.div(1_000_000L)),
+                transportMode = transportMode,
+                baroRelativeDeltaMeters = baroRelativeDeltaMeters
+            )
         }
 
         val speedKmH = if (location.hasSpeed() && location.speed > 0f) location.speed * 3.6 else 0.0
@@ -83,6 +84,43 @@ internal class LocationFixProcessor(
             accuracyMeters = accuracy,
             isAccurateForRecording = isAccurate
         )
+    }
+
+    /**
+     * Prefers Mean Sea Level (MSL) altitude on API 34+ when available, falling back to WGS84
+     * ellipsoid altitude on older Android versions.
+     */
+    private fun extractPreferredAltitude(location: Location): Pair<Double?, Float?> {
+        val mslAlt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            location.hasMslAltitude()
+        ) {
+            location.mslAltitudeMeters.takeIf { it.isFinite() && it != 0.0 }
+        } else {
+            null
+        }
+        val mslAcc = if (mslAlt != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            location.hasMslAltitudeAccuracy()
+        ) {
+            location.mslAltitudeAccuracyMeters
+        } else {
+            null
+        }
+        if (mslAlt != null) {
+            return mslAlt to mslAcc
+        }
+
+        val rawAlt = if (location.hasAltitude() && location.altitude != 0.0 && location.altitude.isFinite()) {
+            location.altitude
+        } else {
+            null
+        }
+        val verticalAccuracy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasVerticalAccuracy()) {
+            location.verticalAccuracyMeters
+        } else {
+            null
+        }
+        return rawAlt to verticalAccuracy
     }
 
     fun resetAltitudeFilter() {

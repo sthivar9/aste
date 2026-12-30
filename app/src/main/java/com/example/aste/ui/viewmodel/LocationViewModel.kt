@@ -231,10 +231,24 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             initialValue = emptyList()
         )
 
+    /** Emits session IDs whose altitudes/climb have been refined by post-trip Open-Meteo DEM enrichment. */
+    val elevationUpdatedSessionId = LocationRepository.elevationUpdatedSessionId
+
     init {
         viewModelScope.launch {
             completeTripUseCase.reconcileAchievements()
                 .onFailure { Log.e(TAG, "Achievement reconciliation failed", it) }
+        }
+        viewModelScope.launch {
+            elevationUpdatedSessionId.collect { updatedId ->
+                val current = _tripSavedState.value as? TripSavedUiState.Ready
+                if (current != null && current.result.session.id == updatedId) {
+                    completeTripUseCase.loadSummary(updatedId)
+                        .onSuccess { refreshed ->
+                            _tripSavedState.value = current.copy(result = refreshed)
+                        }
+                }
+            }
         }
     }
 
