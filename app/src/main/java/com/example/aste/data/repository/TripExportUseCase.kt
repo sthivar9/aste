@@ -25,7 +25,11 @@ class TripExportUseCase(
         prCount: Int,
         achievementCount: Int,
         trackPoints: List<TrackPointEntity>,
-        currentStreakDays: Int
+        currentStreakDays: Int,
+        longestStreakDays: Int = currentStreakDays,
+        isFirstInMode: Boolean = false,
+        unlockedAchievements: List<com.example.aste.data.db.entity.AchievementEntity> = emptyList(),
+        mapStyleUri: String = if (isLight) com.mapbox.maps.Style.LIGHT else com.mapbox.maps.Style.DARK
     ): Result<Intent> {
         val resolvedPoints = if (trackPoints.isNotEmpty()) {
             trackPoints
@@ -42,7 +46,11 @@ class TripExportUseCase(
             prCount = prCount,
             achievementCount = achievementCount,
             trackPoints = resolvedPoints,
-            currentStreakDays = currentStreakDays
+            currentStreakDays = currentStreakDays,
+            longestStreakDays = longestStreakDays,
+            isFirstInMode = isFirstInMode,
+            unlockedAchievements = unlockedAchievements,
+            mapStyleUri = mapStyleUri
         )
     }
 

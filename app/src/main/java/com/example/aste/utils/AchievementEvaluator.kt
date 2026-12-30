@@ -67,6 +67,8 @@ enum class AchievementDefinition(
     TOTAL_CLIMB_1000M("total_climb_1000m", "1,000 m Climbed", "Climbed 1,000 m total", AchievementCategory.ELEVATION),
 
     // 5. Time-of-day / special badges (explicit TimeZone)
+    PIONEER("pioneer", "Pioneer", "Logged your first route of 250 m or more", AchievementCategory.SPECIAL),
+    SPEED_STARTER("speed_starter", "Speed Starter", "Reached 15 km/h on a bike or car trip", AchievementCategory.SPECIAL),
     EARLY_BIRD("early_bird", "Early Bird", "Started a trip before 7:00 AM", AchievementCategory.SPECIAL),
     NIGHT_OWL("night_owl", "Night Owl", "Started a trip at or after 9:00 PM", AchievementCategory.SPECIAL),
     WEEKEND_WARRIOR("weekend_warrior", "Weekend Warrior", "Completed a trip on a weekend", AchievementCategory.SPECIAL);
@@ -82,7 +84,7 @@ enum class AchievementDefinition(
  */
 object AchievementEvaluator {
 
-    const val RULESET_VERSION = 1
+    const val RULESET_VERSION = 2
 
     fun evaluateNewAchievements(
         session: RideSessionEntity,
@@ -168,6 +170,15 @@ object AchievementEvaluator {
         if (totalClimbMeters >= 1_000.0) unlock(AchievementDefinition.TOTAL_CLIMB_1000M)
 
         // 5. Time-of-day / special
+        if (SessionQualityValidator.isDistanceEligible(session) && session.distanceMeters >= 250.0) {
+            unlock(AchievementDefinition.PIONEER)
+        }
+        if ((session.transportMode == "Bike" || session.transportMode == "Car") &&
+            SessionQualityValidator.isDistanceEligible(session) &&
+            session.maxSpeedKmH >= 15.0
+        ) {
+            unlock(AchievementDefinition.SPEED_STARTER, String.format(java.util.Locale.US, "%.1f km/h", session.maxSpeedKmH))
+        }
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = session.startTimeMillis }
         val hour = cal.get(Calendar.HOUR_OF_DAY)
         val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)

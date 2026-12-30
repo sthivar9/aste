@@ -56,4 +56,33 @@ object TripSummaryTitleGenerator {
             else -> "$title complete — Rest well"
         }
     }
+
+    /**
+     * Picks a dynamic celebration emoji based on achievement milestones, time of day, and mode.
+     * Kept separate from [generateGreetingHeadline] so persisted/tested headline text stays clean.
+     */
+    fun generateGreetingEmoji(
+        transportMode: String,
+        startTimeMillis: Long,
+        hasPersonalRecord: Boolean = false,
+        isFirstInMode: Boolean = false,
+        newlyUnlockedCount: Int = 0,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        if (hasPersonalRecord) return "🏆"
+        if (isFirstInMode || newlyUnlockedCount > 0) return "🎉"
+        val hour = Calendar.getInstance(timeZone).apply {
+            timeInMillis = startTimeMillis
+        }.get(Calendar.HOUR_OF_DAY)
+        return when {
+            hour in 5..11 -> "🌅"
+            hour in 12..16 -> when (transportMode) {
+                "Bike" -> "🚴"
+                "Car" -> "🚗"
+                else -> "🚶"
+            }
+            hour in 17..20 -> "🌇"
+            else -> "🌙"
+        }
+    }
 }

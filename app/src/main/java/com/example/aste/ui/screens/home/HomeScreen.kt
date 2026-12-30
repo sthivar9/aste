@@ -102,6 +102,7 @@ fun HomeScreen(
     onSelectTransportMode: (Int) -> Unit = {},
     onOpenPowerSettings: () -> Unit = {},
     onMapLightModeChanged: (Boolean) -> Unit = {},
+    onMapStyleChanged: (String) -> Unit = {},
     onTripSaved: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -175,6 +176,7 @@ fun HomeScreen(
 
     val isLightMap = currentMapStyle == Style.LIGHT || currentMapStyle == Style.STANDARD
     LaunchedEffect(isLightMap) { onMapLightModeChanged(isLightMap) }
+    LaunchedEffect(currentMapStyle) { onMapStyleChanged(currentMapStyle) }
     val palette = rememberFloatingChromePalette(isLightChrome = isLightMap)
     val glassModifier = Modifier.floatingGlass(hazeState = hazeState, palette = palette)
 

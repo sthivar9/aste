@@ -488,7 +488,8 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     suspend fun exportSummaryCardPng(
         title: String,
-        isLight: Boolean
+        isLight: Boolean,
+        mapStyleUri: String = if (isLight) com.mapbox.maps.Style.LIGHT else com.mapbox.maps.Style.DARK
     ): Result<Intent> {
         val current = _tripSavedState.value as? TripSavedUiState.Ready
             ?: return Result.failure(IllegalStateException("Trip summary is not ready"))
@@ -503,7 +504,11 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             prCount = current.result.personalRecords.records.size,
             achievementCount = current.result.newlyUnlockedAchievements.size,
             trackPoints = current.result.trackPoints,
-            currentStreakDays = current.result.currentStreakDays
+            currentStreakDays = current.result.currentStreakDays,
+            longestStreakDays = current.result.longestStreakDays,
+            isFirstInMode = current.result.personalRecords.isFirstInMode,
+            unlockedAchievements = current.result.newlyUnlockedAchievements,
+            mapStyleUri = mapStyleUri
         )
         updateExportState(current.result.session.id, result)
         return result

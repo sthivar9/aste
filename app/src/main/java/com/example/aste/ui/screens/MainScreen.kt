@@ -97,6 +97,7 @@ fun MainScreen(
     var isTrackingSettingsOpen by remember { mutableStateOf(false) }
     var selectedTransportMode by rememberSaveable { mutableIntStateOf(0) } // 0: Walk, 1: Bike, 2: Car
     var isHomeLightMap by remember { mutableStateOf(false) }
+    var homeMapStyleUri by remember { mutableStateOf(com.mapbox.maps.Style.DARK) }
 
     val useLightChrome = selectedAnalyticsSession == null &&
         selectedItem == BottomNavItem.HOME &&
@@ -157,6 +158,7 @@ fun MainScreen(
                 },
                 onOpenPowerSettings = { isTrackingSettingsOpen = true },
                 onMapLightModeChanged = { isHomeLightMap = it },
+                onMapStyleChanged = { homeMapStyleUri = it },
                 onTripSaved = { savedId ->
                     savedTripSessionId = savedId
                     viewModel.openTripSavedSummary(savedId)
@@ -336,6 +338,7 @@ fun MainScreen(
             com.example.aste.ui.screens.home.TripSavedScreen(
                 uiState = tripSavedState,
                 isLightTheme = isHomeLightMap,
+                mapStyleUri = homeMapStyleUri,
                 onRetry = { sessionId ->
                     viewModel.openTripSavedSummary(sessionId)
                 },
@@ -344,8 +347,11 @@ fun MainScreen(
                 },
                 onSharePng = { title ->
                     scope.launch {
-                        viewModel.exportSummaryCardPng(title = title, isLight = isHomeLightMap)
-                            .onSuccess { intent -> context.startActivity(intent) }
+                        viewModel.exportSummaryCardPng(
+                            title = title,
+                            isLight = isHomeLightMap,
+                            mapStyleUri = homeMapStyleUri
+                        ).onSuccess { intent -> context.startActivity(intent) }
                     }
                 },
                 onShareGpx = {
