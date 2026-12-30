@@ -47,14 +47,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.ui.theme.AstePalette
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.GeoJsonRouteParser
 import com.mapbox.maps.EdgeInsets
 
 /**
  * Full-bleed hero map banner powered by static Mapbox [com.mapbox.maps.Snapshotter]
  * (avoiding a second live GL context inside a scrolling column), with smooth top/bottom
- * edge scrims, speed-gradient route pins, offline Canvas fallback, and overlaid gradient
- * hero distance + Completed pill.
+ * edge scrims fading into `#0D1117`, cyan-orange-coral route pins, dimmed right-aligned
+ * attribution clear of the subtitle, offline Canvas fallback, and overlaid ExtraBold
+ * gradient hero distance + slim Completed pill.
  */
 @Composable
 fun TripSavedHeroMap(
@@ -81,7 +83,7 @@ fun TripSavedHeroMap(
         val edgeInsets = EdgeInsets(
             48.0 * density * scaleDown,
             48.0 * density * scaleDown,
-            96.0 * density * scaleDown,
+            104.0 * density * scaleDown,
             48.0 * density * scaleDown
         )
         val bmp = TripSavedRouteRenderer.captureRouteSnapshot(
@@ -95,7 +97,8 @@ fun TripSavedHeroMap(
             pixelRatio = 1f,
             edgeInsets = edgeInsets,
             pinScale = (density * scaleDown).coerceIn(1.2f, 2.8f),
-            isLight = palette.isLight
+            isLight = palette.isLight,
+            showMapAttribution = false
         )
         if (bmp != null) {
             snapshotBitmap = bmp
@@ -105,12 +108,15 @@ fun TripSavedHeroMap(
     val heroDistance = remember(distanceMeters) {
         TripSavedRouteRenderer.formatHeroDistance(distanceMeters)
     }
+    val completedPillColor = remember(transportMode, palette.modeAccent) {
+        if (transportMode == "Bike") Color(0xFFFF6D2C) else palette.modeAccent
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(316.dp)
-            .background(palette.surfaceElevated)
+            .height(312.dp)
+            .background(if (palette.isLight) palette.surfaceElevated else Color(0xFF0D1420))
             .onSizeChanged { boxSize = it }
             .semantics { contentDescription = "$transportMode route map showing $heroDistance" }
     ) {
@@ -143,42 +149,56 @@ fun TripSavedHeroMap(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(34.dp)
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(palette.background.copy(alpha = 0.72f), Color.Transparent)
+                        colors = listOf(palette.background.copy(alpha = 0.78f), Color.Transparent)
                     )
                 )
         )
 
-        // Bottom vertical scrim so map melts seamlessly into screen background + keeps distance readable
+        // Smooth bottom vertical scrim melting cleanly into #0D1117 behind hero distance text
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .height(164.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
                         0.0f to Color.Transparent,
-                        0.45f to palette.background.copy(alpha = 0.68f),
-                        0.82f to palette.background.copy(alpha = 0.94f),
+                        0.36f to palette.background.copy(alpha = 0.56f),
+                        0.68f to palette.background.copy(alpha = 0.88f),
+                        0.90f to palette.background.copy(alpha = 0.98f),
                         1.0f to palette.background
                     )
                 )
         )
 
-        // Overlaid Hero Distance + Title + Completed pill
+        // Dimmed Mapbox attribution repositioned cleanly to the right edge away from subtitle
+        Text(
+            text = "© Mapbox · © OSM",
+            color = palette.textSecondary.copy(alpha = 0.42f),
+            fontFamily = PlusJakartaSansFontFamily,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 14.dp)
+        )
+
+        // Overlaid ExtraBold Hero Distance + Title + Slim Completed pill
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 text = heroDistance,
                 style = TextStyle(
+                    fontFamily = PlusJakartaSansFontFamily,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
                             palette.heroDistanceStart,
@@ -186,35 +206,42 @@ fun TripSavedHeroMap(
                             palette.heroDistanceEnd
                         )
                     ),
-                    fontSize = 44.sp,
+                    fontSize = 46.sp,
+                    lineHeight = 50.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = (-1).sp
+                    letterSpacing = (-1.2).sp,
+                    fontFeatureSettings = "tnum"
                 ),
                 maxLines = 1
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(end = 96.dp)
             ) {
                 Text(
                     text = title,
+                    fontFamily = PlusJakartaSansFontFamily,
                     color = palette.textSecondary,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Surface(
-                    color = palette.modeAccentSoft,
+                    color = completedPillColor.copy(alpha = if (palette.isLight) 0.12f else 0.14f),
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, palette.modeAccent.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, completedPillColor.copy(alpha = 0.40f))
                 ) {
                     Text(
                         text = "Completed",
-                        color = palette.modeAccent,
+                        fontFamily = PlusJakartaSansFontFamily,
+                        color = completedPillColor,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -240,11 +267,11 @@ private fun FallbackGradientRouteCanvas(
     Box(
         modifier = modifier.background(
             Brush.verticalGradient(
-                colors = listOf(
-                    palette.surfaceElevated,
-                    palette.surface,
-                    palette.background
-                )
+                colors = if (palette.isLight) {
+                    listOf(palette.surfaceElevated, palette.surface, palette.background)
+                } else {
+                    listOf(Color(0xFF0D1420), Color(0xFF0E131D), palette.background)
+                }
             )
         ),
         contentAlignment = Alignment.Center
@@ -252,6 +279,7 @@ private fun FallbackGradientRouteCanvas(
         if (segments.isEmpty()) {
             Text(
                 text = "Route preview unavailable",
+                fontFamily = PlusJakartaSansFontFamily,
                 color = palette.textSecondary,
                 fontSize = 13.sp
             )

@@ -64,6 +64,7 @@ import com.example.aste.ui.screens.home.components.PersonalRecordsRosetteCard
 import com.example.aste.ui.screens.home.components.TripSavedHeroMap
 import com.example.aste.ui.screens.home.components.TripSavedStatsGrid
 import com.example.aste.ui.screens.home.components.transportModeIcon
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.theme.astePaletteFor
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.SessionQualityValidator
@@ -97,7 +98,12 @@ fun TripSavedScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = palette.modeAccent)
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Preparing your trip summary…", color = palette.textSecondary, fontSize = 14.sp)
+                    Text(
+                        text = "Preparing your trip summary…",
+                        fontFamily = PlusJakartaSansFontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 14.sp
+                    )
                 }
             }
         }
@@ -123,23 +129,29 @@ fun TripSavedScreen(
                     ) {
                         Text(
                             text = "Could not load trip summary",
+                            fontFamily = PlusJakartaSansFontFamily,
                             color = palette.textPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        Text(text = uiState.message, color = palette.textSecondary, fontSize = 13.sp)
+                        Text(
+                            text = uiState.message,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            color = palette.textSecondary,
+                            fontSize = 13.sp
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedButton(
                                 onClick = onDone,
                                 border = BorderStroke(1.dp, palette.border)
                             ) {
-                                Text("Close", color = palette.textPrimary)
+                                Text("Close", fontFamily = PlusJakartaSansFontFamily, color = palette.textPrimary)
                             }
                             Button(
                                 onClick = { onRetry(uiState.sessionId) },
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.modeAccent)
                             ) {
-                                Text("Retry")
+                                Text("Retry", fontFamily = PlusJakartaSansFontFamily)
                             }
                         }
                     }
@@ -246,38 +258,41 @@ private fun TripSavedReadyContent(
                 .fillMaxSize()
                 .background(palette.background)
                 .statusBarsPadding()
+                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
         ) {
-            // Top bar: outlined mode pill with icon + circular close button
+            // Compact top bar: slimmer mode pill with icon + smaller circular close button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     color = palette.modeAccentSoft,
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, palette.modeAccent.copy(alpha = 0.45f))
+                    border = BorderStroke(1.dp, palette.modeAccent.copy(alpha = 0.42f))
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = transportModeIcon(session.transportMode),
                             contentDescription = null,
                             tint = palette.modeAccent,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = session.transportMode.uppercase(Locale.US),
+                            fontFamily = PlusJakartaSansFontFamily,
                             color = palette.modeAccent,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
+                            lineHeight = 13.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.6.sp
+                            letterSpacing = 0.5.sp
                         )
                     }
                 }
@@ -288,32 +303,34 @@ private fun TripSavedReadyContent(
                     shape = CircleShape,
                     color = palette.closeButtonBg,
                     border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Save and close trip summary",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
             }
 
-            // Dynamic greeting headline + celebration emoji
+            // Bold geometric greeting headline + celebration emoji
             Text(
                 text = "$headline $headlineEmoji",
+                fontFamily = PlusJakartaSansFontFamily,
                 color = palette.textPrimary,
-                fontSize = 26.sp,
+                fontSize = 25.sp,
                 fontWeight = FontWeight.Bold,
-                lineHeight = 32.sp,
+                letterSpacing = (-0.5).sp,
+                lineHeight = 30.sp,
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Full-bleed Mapbox Snapshotter hero map with overlaid gradient distance + Completed pill
+            // Full-bleed Mapbox Snapshotter hero map with overlaid ExtraBold gradient distance + slim Completed pill
             TripSavedHeroMap(
                 routeGeoJson = session.routeGeoJson,
                 trackPoints = result.trackPoints,
@@ -324,7 +341,7 @@ private fun TripSavedReadyContent(
                 palette = palette
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             // Borderless 3×2 icon stats grid with hairline dividers
             val avgOrPaceLabel = if (session.transportMode == "Walk") "Avg Pace" else "Avg Speed"
@@ -385,11 +402,11 @@ private fun TripSavedReadyContent(
             }
 
             // Preserved collapsible Trip Details card
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Surface(
                 color = palette.surface,
                 shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, palette.border),
+                border = BorderStroke(1.dp, palette.hairline),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
@@ -405,6 +422,7 @@ private fun TripSavedReadyContent(
                         Column {
                             Text(
                                 text = "Trip Details (Title, Effort, Note)",
+                                fontFamily = PlusJakartaSansFontFamily,
                                 color = palette.textPrimary,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
@@ -421,7 +439,12 @@ private fun TripSavedReadyContent(
                                 } else {
                                     palette.textSecondary
                                 }
-                                Text(text = statusLabel, color = statusColor, fontSize = 11.sp)
+                                Text(
+                                    text = statusLabel,
+                                    fontFamily = PlusJakartaSansFontFamily,
+                                    color = statusColor,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                         Icon(
@@ -439,7 +462,12 @@ private fun TripSavedReadyContent(
                                 titleText = it.take(SessionQualityValidator.MAX_TITLE_LENGTH)
                                 isDirty = true
                             },
-                            label = { Text("Title (${titleText.length}/${SessionQualityValidator.MAX_TITLE_LENGTH})") },
+                            label = {
+                                Text(
+                                    "Title (${titleText.length}/${SessionQualityValidator.MAX_TITLE_LENGTH})",
+                                    fontFamily = PlusJakartaSansFontFamily
+                                )
+                            },
                             singleLine = true,
                             enabled = !isSaving,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -452,7 +480,13 @@ private fun TripSavedReadyContent(
                         )
 
                         Spacer(modifier = Modifier.height(12.dp))
-                        Text("Effort", color = palette.textSecondary, fontSize = 12.sp)
+                        Text(
+                            text = "Effort",
+                            fontFamily = PlusJakartaSansFontFamily,
+                            color = palette.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                         Spacer(modifier = Modifier.height(6.dp))
                         val efforts = listOf(1 to "Easy", 2 to "Light", 3 to "Steady", 4 to "Hard", 5 to "Max")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -465,7 +499,9 @@ private fun TripSavedReadyContent(
                                         effortLevel = if (selected) null else level
                                         isDirty = true
                                     },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = {
+                                        Text(label, fontFamily = PlusJakartaSansFontFamily, fontSize = 12.sp)
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = palette.modeAccentSoft,
                                         selectedLabelColor = palette.modeAccent
@@ -481,7 +517,12 @@ private fun TripSavedReadyContent(
                                 noteText = it.take(SessionQualityValidator.MAX_NOTE_LENGTH)
                                 isDirty = true
                             },
-                            label = { Text("Note (${noteText.length}/${SessionQualityValidator.MAX_NOTE_LENGTH})") },
+                            label = {
+                                Text(
+                                    "Note (${noteText.length}/${SessionQualityValidator.MAX_NOTE_LENGTH})",
+                                    fontFamily = PlusJakartaSansFontFamily
+                                )
+                            },
                             minLines = 2,
                             maxLines = 4,
                             enabled = !isSaving,
@@ -502,7 +543,11 @@ private fun TripSavedReadyContent(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (isSaving) "Saving…" else "Save Details")
+                            Text(
+                                text = if (isSaving) "Saving…" else "Save Details",
+                                fontFamily = PlusJakartaSansFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -512,6 +557,7 @@ private fun TripSavedReadyContent(
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     text = state.exportState.message,
+                    fontFamily = PlusJakartaSansFontFamily,
                     color = palette.prGold,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(horizontal = 20.dp)
@@ -538,11 +584,21 @@ private fun TripSavedReadyContent(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Preparing Share…", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        text = "Preparing Share…",
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
                 } else {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Share Summary Card", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text(
+                        text = "Share Summary Card",
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
                 }
             }
 
@@ -558,26 +614,31 @@ private fun TripSavedReadyContent(
                     .padding(horizontal = 20.dp)
                     .height(48.dp)
             ) {
-                Text("View Analytics", color = palette.textPrimary, fontWeight = FontWeight.Medium)
+                Text(
+                    text = "View Analytics",
+                    fontFamily = PlusJakartaSansFontFamily,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
 
-            Spacer(
-                modifier = Modifier
-                    .height(24.dp)
-                    .navigationBarsPadding()
-            )
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
     if (showShareDialog) {
         AlertDialog(
             onDismissRequest = { showShareDialog = false },
-            title = { Text("Share Trip") },
+            title = { Text("Share Trip", fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Choose how you'd like to share this trip.")
+                    Text(
+                        text = "Choose how you'd like to share this trip.",
+                        fontFamily = PlusJakartaSansFontFamily
+                    )
                     Text(
                         text = "Privacy note: Route previews and GPX files may reveal home, work, or other frequently visited places.",
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 12.sp,
                         color = palette.textSecondary
                     )
@@ -592,7 +653,7 @@ private fun TripSavedReadyContent(
                         persistAndThen { onSharePng(shareTitle) }
                     }
                 ) {
-                    Text("PNG Summary Card")
+                    Text("PNG Summary Card", fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -603,7 +664,7 @@ private fun TripSavedReadyContent(
                         persistAndThen(onShareGpx)
                     }
                 ) {
-                    Text("GPX File")
+                    Text("GPX File", fontFamily = PlusJakartaSansFontFamily, fontWeight = FontWeight.Medium)
                 }
             }
         )

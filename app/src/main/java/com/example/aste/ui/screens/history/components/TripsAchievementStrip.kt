@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.ui.theme.AstePalette
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.TripTileBadge
 
 fun tripBadgeIcon(iconKey: String): ImageVector = when (iconKey) {
@@ -67,8 +68,7 @@ fun tripBadgeIcon(iconKey: String): ImageVector = when (iconKey) {
 }
 
 /**
- * Flat, colourful Achievements pill strip for the Trips page showing real unlocked badges.
- * Strictly no gradients and no glow shadows.
+ * Compact Achievements pill strip with subtle translucent tinted pills and thin borders.
  */
 @Composable
 fun TripsAchievementStrip(
@@ -89,30 +89,33 @@ fun TripsAchievementStrip(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.EmojiEvents,
                     contentDescription = null,
                     tint = palette.prGold,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = "Achievements",
-                    fontSize = 15.sp,
+                    fontFamily = PlusJakartaSansFontFamily,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.1).sp,
                     color = palette.textPrimary
                 )
             }
             Row(
                 modifier = Modifier
                     .clickable(onClick = onViewAllClick)
-                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "View all",
-                    fontSize = 13.sp,
+                    fontFamily = PlusJakartaSansFontFamily,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color(0xFF818CF8)
                 )
@@ -120,39 +123,40 @@ fun TripsAchievementStrip(
                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = "View all achievements",
                     tint = Color(0xFF818CF8),
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size(15.dp)
                 )
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(7.dp))
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             items(pills, key = { it.id }) { pill ->
                 val accent = Color(pill.tone.colorArgb)
                 Surface(
-                    color = accent.copy(alpha = if (palette.isLight) 0.14f else 0.16f),
+                    color = accent.copy(alpha = if (palette.isLight) 0.10f else 0.12f),
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, accent.copy(alpha = if (palette.isLight) 0.55f else 0.65f)),
+                    border = BorderStroke(0.8.dp, accent.copy(alpha = if (palette.isLight) 0.36f else 0.40f)),
                     modifier = Modifier.semantics { contentDescription = "Unlocked achievement: ${pill.label}" }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = tripBadgeIcon(pill.iconKey),
                             contentDescription = null,
                             tint = accent,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = pill.label,
-                            fontSize = 12.sp,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (palette.isLight) palette.textPrimary else Color.White,
+                            color = if (palette.isLight) palette.textPrimary else Color(0xFFF0F6FC),
                             maxLines = 1
                         )
                     }

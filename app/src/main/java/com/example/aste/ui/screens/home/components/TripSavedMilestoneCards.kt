@@ -147,6 +147,7 @@ fun FirstInModeRosetteCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "First $transportMode Logged",
+                    fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
                     color = palette.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
@@ -154,6 +155,7 @@ fun FirstInModeRosetteCard(
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = "Your baseline is set — future ${transportMode.lowercase()} trips will track personal records against this.",
+                    fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 17.sp
@@ -164,7 +166,7 @@ fun FirstInModeRosetteCard(
 }
 
 /**
- * Gold rosette personal-records card displaying previous-best → new-best comparisons.
+ * Sleek dark-slate personal-records card displaying previous-best → new-best comparisons.
  */
 @Composable
 fun PersonalRecordsRosetteCard(
@@ -173,15 +175,18 @@ fun PersonalRecordsRosetteCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        color = palette.prGoldSoft,
+        color = if (palette.isLight) palette.surface else Color(0xFF161B22),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, palette.prGold.copy(alpha = 0.35f)),
+        border = BorderStroke(
+            width = 1.dp,
+            color = palette.prGold.copy(alpha = if (palette.isLight) 0.22f else 0.18f)
+        ),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -190,7 +195,7 @@ fun PersonalRecordsRosetteCard(
                 secondaryTint = palette.prGold,
                 icon = Icons.Default.EmojiEvents,
                 iconTint = Color(0xFF92400E),
-                modifier = Modifier.size(54.dp)
+                modifier = Modifier.size(50.dp)
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -198,7 +203,8 @@ fun PersonalRecordsRosetteCard(
             ) {
                 Text(
                     text = "New Personal Records",
-                    color = palette.prGold,
+                    fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
+                    color = palette.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -213,7 +219,8 @@ fun PersonalRecordsRosetteCard(
                     ) {
                         Text(
                             text = pr.label,
-                            color = palette.textPrimary,
+                            fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
+                            color = palette.textSecondary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
                         )
@@ -224,9 +231,13 @@ fun PersonalRecordsRosetteCard(
                         }
                         Text(
                             text = comparison,
-                            color = palette.prGold,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
+                            style = androidx.compose.ui.text.TextStyle(
+                                fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
+                                color = palette.prGold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            )
                         )
                     }
                 }
@@ -329,9 +340,11 @@ fun AchievementsMedalCarousel(
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             text = "Achievements Unlocked",
+            fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
             color = palette.textPrimary,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.2).sp,
             modifier = Modifier.padding(horizontal = 20.dp)
         )
         Spacer(modifier = Modifier.height(14.dp))
@@ -370,6 +383,7 @@ fun AchievementsMedalCarousel(
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = visual.label,
+                        fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,
                         color = accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,

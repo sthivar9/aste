@@ -14,12 +14,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Terrain
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Terrain
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,15 +27,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.ui.theme.AstePalette
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 
 /**
- * Open, borderless 3×2 icon stats grid separated by hairline dividers, matching the
- * Trip Saved visual redesign.
+ * Open, borderless 3×2 outlined-icon stats grid separated by inset hairline dividers.
  */
 @Composable
 fun TripSavedStatsGrid(
@@ -51,26 +52,26 @@ fun TripSavedStatsGrid(
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         StatIconRow(
-            left = StatItem(Icons.Default.Timer, palette.statDuration, "Duration", durationText),
-            right = StatItem(Icons.Default.Speed, palette.statAvgSpeed, avgOrPaceLabel, avgOrPaceValue),
+            left = StatItem(Icons.Outlined.Timer, palette.statDuration, "Duration", durationText),
+            right = StatItem(Icons.Outlined.Speed, palette.statAvgSpeed, avgOrPaceLabel, avgOrPaceValue),
             palette = palette
         )
         HorizontalHairline(palette)
         StatIconRow(
-            left = StatItem(Icons.Default.Bolt, palette.statMaxSpeed, "Max Speed", maxSpeedText),
-            right = StatItem(Icons.Default.Terrain, palette.statClimb, "Climb", climbText),
+            left = StatItem(Icons.Outlined.Bolt, palette.statMaxSpeed, "Max Speed", maxSpeedText),
+            right = StatItem(Icons.Outlined.Terrain, palette.statClimb, "Climb", climbText),
             palette = palette
         )
         HorizontalHairline(palette)
         StatIconRow(
             left = StatItem(
-                Icons.Default.LocalFireDepartment,
+                Icons.Outlined.LocalFireDepartment,
                 palette.statCurrentStreak,
                 "Current Streak",
                 "$currentStreakDays day${if (currentStreakDays == 1) "" else "s"}"
             ),
             right = StatItem(
-                Icons.Default.EmojiEvents,
+                Icons.Outlined.EmojiEvents,
                 palette.statLongestStreak,
                 "Longest Streak",
                 "$longestStreakDays day${if (longestStreakDays == 1) "" else "s"}"
@@ -104,13 +105,13 @@ private fun StatIconRow(
             palette = palette,
             modifier = Modifier
                 .weight(1f)
-                .padding(vertical = 14.dp, horizontal = 4.dp)
+                .padding(vertical = 11.dp, horizontal = 6.dp)
         )
         Box(
             modifier = Modifier
                 .width(1.dp)
                 .fillMaxHeight()
-                .padding(vertical = 10.dp)
+                .padding(vertical = 8.dp)
                 .background(palette.hairline)
         )
         StatIconCell(
@@ -118,7 +119,7 @@ private fun StatIconRow(
             palette = palette,
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 18.dp, end = 4.dp, top = 14.dp, bottom = 14.dp)
+                .padding(start = 18.dp, end = 6.dp, top = 11.dp, bottom = 11.dp)
         )
     }
 }
@@ -132,28 +133,37 @@ private fun StatIconCell(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
     ) {
         Icon(
             imageVector = item.icon,
             contentDescription = item.label,
             tint = item.iconColor,
-            modifier = Modifier.size(26.dp)
+            modifier = Modifier.size(22.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = item.label,
+                fontFamily = PlusJakartaSansFontFamily,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = item.value,
-                color = palette.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
+                style = TextStyle(
+                    fontFamily = PlusJakartaSansFontFamily,
+                    color = palette.textPrimary,
+                    fontSize = 19.sp,
+                    lineHeight = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.3).sp,
+                    fontFeatureSettings = "tnum"
+                ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -166,6 +176,7 @@ private fun HorizontalHairline(palette: AstePalette) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 6.dp)
             .height(1.dp)
             .background(palette.hairline)
     )

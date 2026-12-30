@@ -87,5 +87,9 @@ class TripSavedRedesignTest {
         assertEquals(TripSavedRouteRenderer.HERO_COLOR_YELLOW, TripSavedRouteRenderer.computeHeroSpeedColorArgb(0.50))
         assertEquals(TripSavedRouteRenderer.HERO_COLOR_ORANGE, TripSavedRouteRenderer.computeHeroSpeedColorArgb(0.75))
         assertEquals(TripSavedRouteRenderer.HERO_COLOR_RED, TripSavedRouteRenderer.computeHeroSpeedColorArgb(1.0))
+
+        assertEquals(0xFF22D3EE.toInt(), TripSavedRouteRenderer.computeHeroRouteGradientColorArgb(0.0))
+        assertEquals(0xFFFF8A2B.toInt(), TripSavedRouteRenderer.computeHeroRouteGradientColorArgb(0.52))
+        assertEquals(0xFFFF4757.toInt(), TripSavedRouteRenderer.computeHeroRouteGradientColorArgb(1.0))
     }
 }

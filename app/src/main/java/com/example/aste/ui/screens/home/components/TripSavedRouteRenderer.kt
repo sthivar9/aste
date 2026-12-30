@@ -18,7 +18,14 @@ import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.MapSnapshotOptions
 import com.mapbox.maps.Size
 import com.mapbox.maps.SnapshotOverlayOptions
+import com.mapbox.maps.SnapshotStyleListener
 import com.mapbox.maps.Snapshotter
+import com.mapbox.maps.Style
+import com.mapbox.maps.extension.style.layers.generated.BackgroundLayer
+import com.mapbox.maps.extension.style.layers.generated.FillLayer
+import com.mapbox.maps.extension.style.layers.generated.LineLayer
+import com.mapbox.maps.extension.style.layers.getLayer
+import com.mapbox.maps.extension.style.layers.properties.generated.Visibility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -39,6 +46,19 @@ object TripSavedRouteRenderer {
     const val HERO_COLOR_ORANGE = 0xFFFF9100.toInt()
     const val HERO_COLOR_RED = 0xFFFF1744.toInt()
 
+    // Smooth hero gradient stops (cyan -> warm orange -> coral-red)
+    private const val GRADIENT_START_CYAN = 0xFF22D3EE.toInt()
+    private const val GRADIENT_MID_ORANGE = 0xFFFF8A2B.toInt()
+    private const val GRADIENT_END_CORAL = 0xFFFF4757.toInt()
+
+    // Rich dark navy-slate map palette
+    private const val MAP_DARK_BG = 0xFF0D1420.toInt()
+    private const val MAP_DARK_WATER = 0xFF0F2430.toInt()
+    private const val MAP_DARK_PARK = 0xFF132620.toInt()
+    private const val MAP_DARK_BUILDING = 0xFF151E2C.toInt()
+    private const val MAP_DARK_ROAD = 0xFF253244.toInt()
+    private const val MAP_DARK_ROAD_MAJOR = 0xFF334358.toInt()
+
     private const val SNAPSHOT_TIMEOUT_MS = 8_000L
 
     fun formatHeroDistance(distanceMeters: Double): String {
@@ -51,7 +71,7 @@ object TripSavedRouteRenderer {
     }
 
     /**
-     * Smooth Cyan -> Green -> Yellow -> Orange -> Red speed-gradient stop matching the Trip Saved mockup.
+     * Smooth Cyan -> Green -> Yellow -> Orange -> Red speed-gradient stop.
      */
     fun computeHeroSpeedColorArgb(t: Double): Int {
         val clamped = t.coerceIn(0.0, 1.0)
@@ -60,6 +80,17 @@ object TripSavedRouteRenderer {
             clamped <= 0.50 -> lerpArgb(HERO_COLOR_GREEN, HERO_COLOR_YELLOW, (clamped - 0.25) / 0.25)
             clamped <= 0.75 -> lerpArgb(HERO_COLOR_YELLOW, HERO_COLOR_ORANGE, (clamped - 0.50) / 0.25)
             else -> lerpArgb(HERO_COLOR_ORANGE, HERO_COLOR_RED, (clamped - 0.75) / 0.25)
+        }
+    }
+
+    /**
+     * Smooth Cyan -> Orange -> Coral-Red route progression gradient for the Trip Complete hero map.
+     */
+    fun computeHeroRouteGradientColorArgb(t: Double): Int {
+        val clamped = t.coerceIn(0.0, 1.0)
+        return when {
+            clamped <= 0.52 -> lerpArgb(GRADIENT_START_CYAN, GRADIENT_MID_ORANGE, clamped / 0.52)
+            else -> lerpArgb(GRADIENT_MID_ORANGE, GRADIENT_END_CORAL, (clamped - 0.52) / 0.48)
         }
     }
 
@@ -86,8 +117,56 @@ object TripSavedRouteRenderer {
     }
 
     /**
-     * Captures a static Mapbox bitmap with the speed-gradient route, START teardrop pin + pill,
-     * and END teardrop pin + white glowing mode badge + checkered finish flag drawn directly
+     * Hides cluttered POI icons and street/place labels, and tints dark vector styles
+     * into a rich dark navy-slate palette with subtle muted green parks and waterways.
+     */
+    private fun applyHeroMapStyle(style: Style, isLight: Boolean) {
+        try {
+            style.styleLayers.forEach { info ->
+                val id = info.id
+                // Hide street names, POI markers, transit icons, and place labels
+                if (info.type == "symbol") {
+                    style.getLayer(id)?.visibility(Visibility.NONE)
+                    return@forEach
+                }
+                if (!isLight) {
+                    val lower = id.lowercase(Locale.US)
+                    when {
+                        lower == "background" || lower == "land" -> {
+                            (style.getLayer(id) as? BackgroundLayer)?.backgroundColor(MAP_DARK_BG)
+                            (style.getLayer(id) as? FillLayer)?.fillColor(MAP_DARK_BG)
+                        }
+                        lower.contains("water") && info.type == "fill" -> {
+                            (style.getLayer(id) as? FillLayer)?.fillColor(MAP_DARK_WATER)
+                        }
+                        (lower.contains("park") || lower.contains("landuse") || lower.contains("forest") ||
+                            lower.contains("grass") || lower.contains("green") || lower.contains("pitch")) &&
+                            info.type == "fill" -> {
+                            (style.getLayer(id) as? FillLayer)?.fillColor(MAP_DARK_PARK)
+                        }
+                        lower.contains("building") && info.type == "fill" -> {
+                            (style.getLayer(id) as? FillLayer)?.fillColor(MAP_DARK_BUILDING)
+                        }
+                        (lower.contains("road") || lower.contains("street") || lower.contains("highway") ||
+                            lower.contains("motorway") || lower.contains("bridge") || lower.contains("tunnel")) &&
+                            info.type == "line" -> {
+                            val isMajor = lower.contains("motorway") || lower.contains("trunk") ||
+                                lower.contains("primary") || lower.contains("secondary")
+                            (style.getLayer(id) as? LineLayer)?.lineColor(
+                                if (isMajor) MAP_DARK_ROAD_MAJOR else MAP_DARK_ROAD
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Preserve default style cleanly if a custom style disallows runtime mutation.
+        }
+    }
+
+    /**
+     * Captures a static Mapbox bitmap with the smooth cyan-to-orange-to-coral route, START teardrop
+     * pin + pill, and END teardrop pin + white glowing mode badge + checkered finish flag drawn directly
      * on the [SnapshotOverlay] canvas. Returns null cleanly on timeout, offline, or < 2 points.
      */
     suspend fun captureRouteSnapshot(
@@ -101,7 +180,8 @@ object TripSavedRouteRenderer {
         pixelRatio: Float,
         edgeInsets: EdgeInsets,
         pinScale: Float = 1f,
-        isLight: Boolean = false
+        isLight: Boolean = false,
+        showMapAttribution: Boolean = true
     ): Bitmap? {
         val segments = GeoJsonRouteParser.resolveRouteSegments(routeGeoJson, trackPoints)
         val allCoords = segments.flatten()
@@ -129,11 +209,16 @@ object TripSavedRouteRenderer {
                             .pixelRatio(pixelRatio.coerceIn(1f, 3f))
                             .build()
                         val overlayOptions = SnapshotOverlayOptions(
-                            showLogo = true,
-                            showAttributes = true
+                            showLogo = showMapAttribution,
+                            showAttributes = showMapAttribution
                         )
                         val snap = Snapshotter(context.applicationContext, options, overlayOptions)
                         snapshotter = snap
+                        snap.setStyleListener(object : SnapshotStyleListener {
+                            override fun onDidFinishLoadingStyle(style: Style) {
+                                applyHeroMapStyle(style, isLight)
+                            }
+                        })
                         snap.setStyleUri(styleUri)
                         val camera = snap.cameraForCoordinates(routePoints, edgeInsets, 0.0, 0.0)
                         snap.setCamera(camera)
@@ -183,8 +268,8 @@ object TripSavedRouteRenderer {
     }
 
     /**
-     * Draws casing, speed-gradient route polyline, blue START teardrop + pill, and
-     * mode-accent END teardrop + white glowing mode badge + checkered flag onto [canvas].
+     * Draws casing, smooth cyan -> orange -> coral-red route polyline, blue START teardrop + pill,
+     * and mode-accent END teardrop + softly glowing white mode badge + checkered flag onto [canvas].
      */
     fun drawRouteAndPinsOnCanvas(
         canvas: Canvas,
@@ -197,11 +282,11 @@ object TripSavedRouteRenderer {
         val allPts = screenSegments.flatten()
         if (allPts.isEmpty()) return
 
-        val strokeWidth = (6f * scale).coerceAtLeast(3f)
+        val strokeWidth = (6.2f * scale).coerceAtLeast(3.2f)
         val casingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (isLight) Color.argb(120, 255, 255, 255) else Color.argb(165, 0, 0, 0)
+            color = if (isLight) Color.argb(140, 255, 255, 255) else Color.argb(170, 10, 14, 22)
             style = Paint.Style.STROKE
-            this.strokeWidth = strokeWidth + (4f * scale)
+            this.strokeWidth = strokeWidth + (4.2f * scale)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -217,33 +302,31 @@ object TripSavedRouteRenderer {
             }
         }
 
-        // Draw speed-gradient line segments
+        // Draw smooth cyan -> orange -> coral-red progression polyline
+        val totalDrawableSegments = screenSegments.sumOf { (it.size - 1).coerceAtLeast(0) }.coerceAtLeast(1)
         val segPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             this.strokeWidth = strokeWidth
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        var globalIdx = 0
+        var drawnIdx = 0
         screenSegments.forEach { seg ->
             for (i in 0 until seg.size - 1) {
                 val a = seg[i]
                 val b = seg[i + 1]
-                val t = normalizedSpeeds.getOrElse(globalIdx) {
-                    if (allPts.size > 1) globalIdx.toDouble() / (allPts.size - 1).toDouble() else 0.0
-                }
-                segPaint.color = computeHeroSpeedColorArgb(t)
+                val progress = drawnIdx.toDouble() / totalDrawableSegments.toDouble()
+                segPaint.color = computeHeroRouteGradientColorArgb(progress)
                 canvas.drawLine(a.x, a.y, b.x, b.y, segPaint)
-                globalIdx++
+                drawnIdx++
             }
-            globalIdx++
         }
 
         val modeColor = when (transportMode) {
             "Walk" -> 0xFF10B981.toInt()
-            "Bike" -> 0xFFFF6D00.toInt()
-            "Car" -> 0xFF3B82F6.toInt()
-            else -> 0xFFFF6D00.toInt()
+            "Bike" -> 0xFFFF6D2C.toInt()
+            "Car" -> 0xFF38BDF8.toInt()
+            else -> 0xFFFF6D2C.toInt()
         }
 
         val start = allPts.first()
@@ -254,8 +337,8 @@ object TripSavedRouteRenderer {
             canvas = canvas,
             tipX = start.x,
             tipY = start.y,
-            radius = 12f * scale,
-            pinColor = HERO_COLOR_CYAN
+            radius = 11.5f * scale,
+            pinColor = GRADIENT_START_CYAN
         )
         drawStartPill(
             canvas = canvas,
@@ -265,7 +348,7 @@ object TripSavedRouteRenderer {
             isLight = isLight
         )
 
-        // END marker: small checkered finish flag + glowing white circle with mode accent + teardrop above
+        // END marker: small checkered finish flag + softer multi-ring glow + crisp white mode badge
         if (allPts.size >= 2) {
             drawCheckeredFlag(
                 canvas = canvas,
@@ -273,11 +356,34 @@ object TripSavedRouteRenderer {
                 anchorY = end.y - (6f * scale),
                 scale = scale
             )
-            val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = modeColor
-                alpha = 90
-            }
-            canvas.drawCircle(end.x, end.y, 19f * scale, glowPaint)
+            // Softer feathered radial halo around the finish marker
+            canvas.drawCircle(
+                end.x,
+                end.y,
+                26f * scale,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = modeColor
+                    alpha = 26
+                }
+            )
+            canvas.drawCircle(
+                end.x,
+                end.y,
+                20f * scale,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = modeColor
+                    alpha = 48
+                }
+            )
+            canvas.drawCircle(
+                end.x,
+                end.y,
+                16f * scale,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = modeColor
+                    alpha = 72
+                }
+            )
 
             val whiteCircle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
             canvas.drawCircle(end.x, end.y, 13.5f * scale, whiteCircle)
@@ -295,7 +401,7 @@ object TripSavedRouteRenderer {
                 tipX = end.x,
                 tipY = end.y - (11f * scale),
                 radius = 9f * scale,
-                pinColor = modeColor
+                pinColor = GRADIENT_END_CORAL
             )
         }
     }

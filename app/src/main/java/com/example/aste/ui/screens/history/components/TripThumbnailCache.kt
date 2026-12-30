@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
-import android.graphics.RectF
 import android.util.LruCache
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
@@ -19,7 +18,13 @@ import com.mapbox.maps.EdgeInsets
 import com.mapbox.maps.MapSnapshotOptions
 import com.mapbox.maps.Size
 import com.mapbox.maps.SnapshotOverlayOptions
+import com.mapbox.maps.SnapshotStyleListener
 import com.mapbox.maps.Snapshotter
+import com.mapbox.maps.Style
+import com.mapbox.maps.extension.style.layers.properties.generated.Visibility
+import com.mapbox.maps.extension.style.layers.getLayer
+import com.mapbox.maps.extension.style.layers.generated.LineLayer
+import com.mapbox.maps.extension.style.layers.generated.BackgroundLayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
@@ -32,17 +37,24 @@ import kotlin.coroutines.resume
 
 /**
  * Two-tier (LRU memory + disk PNG) cache and concurrency-throttled Mapbox Snapshotter
- * generator for Trips list route thumbnails.
+ * generator for seamless Trips row background maps.
  *
- * Uses strictly flat, solid mode colours and crisp teardrop pins (no gradients or glow halos).
+ * Styles the dark map with muted slate roads, hides cluttered POI/street labels, and draws
+ * a thicker vibrant route polyline with clean circular start/end pin markers.
  */
 object TripThumbnailCache {
 
     private const val CACHE_DIR_NAME = "trip_route_thumbs"
+    private const val CACHE_VERSION_PREFIX = "thumb_v2_"
     private const val MAX_DISK_FILES = 60
     private const val MAX_ROUTE_POINTS = 120
     private const val SNAPSHOT_TIMEOUT_MS = 6_000L
-    private const val MAX_MEMORY_BYTES = 12 * 1024 * 1024 // 12 MB
+    private const val MAX_MEMORY_BYTES = 16 * 1024 * 1024 // 16 MB
+
+    private const val ROUTE_WALK_COLOR = 0xFF10B981.toInt()
+    private const val ROUTE_BIKE_COLOR = 0xFFFF6D2C.toInt() // Bright coral-orange
+    private const val ROUTE_CAR_COLOR = 0xFF38BDF8.toInt()  // Cyan-blue
+    private const val DARK_BG_COLOR = 0xFF0D1117.toInt()
 
     private val snapshotSemaphore = Semaphore(permits = 2)
 
@@ -52,15 +64,10 @@ object TripThumbnailCache {
 
     fun cacheKey(sessionId: Long, styleUri: String, widthPx: Int, heightPx: Int): String {
         val styleHash = styleUri.hashCode().toUInt().toString(16)
-        return "thumb_${sessionId}_${styleHash}_${widthPx}x${heightPx}"
+        return "${CACHE_VERSION_PREFIX}${sessionId}_${styleHash}_${widthPx}x${heightPx}"
     }
 
     fun peekMemory(key: String): Bitmap? = memoryCache.get(key)?.takeIf { !it.isRecycled }
-
-    fun hasDiskCache(context: Context, key: String): Boolean {
-        val file = File(cacheDir(context), "$key.png")
-        return file.exists() && file.length() > 0L
-    }
 
     suspend fun loadOrCreate(
         context: Context,
@@ -74,17 +81,15 @@ object TripThumbnailCache {
         if (widthPx < 24 || heightPx < 24) return null
         val key = cacheKey(session.id, styleUri, widthPx, heightPx)
 
-        // 1. Instant memory hit
         peekMemory(key)?.let { return it }
 
         val appContext = context.applicationContext
         val dir = cacheDir(appContext)
         val diskFile = File(dir, "$key.png")
 
-        // 2. Disk hit (avoids DB + Mapbox snapshot on scroll/relaunch)
         val fromDisk = withContext(Dispatchers.IO) {
             if (diskFile.exists() && diskFile.length() > 0L) {
-                BitmapFactory.decodeFile(diskFile.absolutePath)?.also { bmp ->
+                BitmapFactory.decodeFile(diskFile.absolutePath)?.also {
                     diskFile.setLastModified(System.currentTimeMillis())
                 }
             } else {
@@ -96,15 +101,12 @@ object TripThumbnailCache {
             return fromDisk
         }
 
-        // 3. Generate throttled static Snapshotter thumbnail
         return snapshotSemaphore.withPermit {
-            // Re-check cache in case another caller finished while waiting
             peekMemory(key)?.let { return@withPermit it }
 
             val rawPoints = withContext(Dispatchers.IO) { loadTrackPoints() }
             val segments = GeoJsonRouteParser.resolveRouteSegments(session.routeGeoJson, rawPoints)
-            val flatCoords = segments.flatten()
-            if (flatCoords.size < 2) return@withPermit null
+            if (segments.flatten().size < 2) return@withPermit null
 
             val simplifiedSegments = segments.map { seg ->
                 if (seg.size <= MAX_ROUTE_POINTS) seg
@@ -112,7 +114,7 @@ object TripThumbnailCache {
             }
             val mapPoints = simplifiedSegments.flatten().map { Point.fromLngLat(it.lon, it.lat) }
 
-            val rendered = captureFlatThumbnail(
+            val rendered = captureSeamlessMap(
                 context = appContext,
                 mapPoints = mapPoints,
                 segments = simplifiedSegments,
@@ -129,7 +131,7 @@ object TripThumbnailCache {
                     dir.mkdirs()
                     val tmp = File.createTempFile("tmp_thumb_", ".png", dir)
                     FileOutputStream(tmp).use { out ->
-                        rendered.compress(Bitmap.CompressFormat.PNG, 85, out)
+                        rendered.compress(Bitmap.CompressFormat.PNG, 88, out)
                     }
                     tmp.renameTo(diskFile)
                     pruneDiskCache(dir)
@@ -144,13 +146,13 @@ object TripThumbnailCache {
      * Evicts all cached thumbnails for a deleted trip from both memory and disk.
      */
     fun evictSession(context: Context, sessionId: Long) {
-        val prefix = "thumb_${sessionId}_"
+        val prefixes = listOf("${CACHE_VERSION_PREFIX}${sessionId}_", "thumb_${sessionId}_")
         memoryCache.snapshot().keys.forEach { key ->
-            if (key.startsWith(prefix)) memoryCache.remove(key)
+            if (prefixes.any { key.startsWith(it) }) memoryCache.remove(key)
         }
         val dir = cacheDir(context.applicationContext)
         dir.listFiles()?.forEach { file ->
-            if (file.name.startsWith(prefix)) file.delete()
+            if (prefixes.any { file.name.startsWith(it) }) file.delete()
         }
     }
 
@@ -165,7 +167,32 @@ object TripThumbnailCache {
             .forEach { it.delete() }
     }
 
-    private suspend fun captureFlatThumbnail(
+    /**
+     * Strips cluttered POI/street labels and softens roads to muted dark slate when using dark vector maps.
+     */
+    private fun applyCleanMutedStyle(style: Style, isLight: Boolean) {
+        try {
+            style.styleLayers.forEach { info ->
+                val id = info.id
+                // Hide all text/symbol clutter (POI icons, street names, place labels, transit)
+                if (info.type == "symbol") {
+                    style.getLayer(id)?.visibility(Visibility.NONE)
+                    return@forEach
+                }
+                if (!isLight) {
+                    if (id == "background" || id == "land") {
+                        (style.getLayer(id) as? BackgroundLayer)?.backgroundColor(DARK_BG_COLOR)
+                    } else if (id.contains("road", ignoreCase = true) && info.type == "line") {
+                        (style.getLayer(id) as? LineLayer)?.lineColor(0xFF283242.toInt())
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // Keep default style if a specific style layer type doesn't allow runtime mutation.
+        }
+    }
+
+    private suspend fun captureSeamlessMap(
         context: Context,
         mapPoints: List<Point>,
         segments: List<List<com.example.aste.utils.RouteCoord>>,
@@ -198,12 +225,20 @@ object TripThumbnailCache {
                     )
                     val snap = Snapshotter(context, options, overlayOptions)
                     snapshotter = snap
+                    snap.setStyleListener(object : SnapshotStyleListener {
+                        override fun onDidFinishLoadingStyle(style: Style) {
+                            applyCleanMutedStyle(style, isLight)
+                        }
+                    })
                     snap.setStyleUri(styleUri)
-                    val padX = (widthPx * 0.16).coerceAtLeast(18.0)
-                    val padY = (heightPx * 0.20).coerceAtLeast(18.0)
+
+                    // Push route slightly left of the far-right distance column so text never covers the route.
+                    val padLeft = (widthPx * 0.16).coerceAtLeast(24.0)
+                    val padRight = (widthPx * 0.34).coerceAtLeast(52.0)
+                    val padY = (heightPx * 0.22).coerceAtLeast(20.0)
                     val camera = snap.cameraForCoordinates(
                         mapPoints,
-                        EdgeInsets(padY, padX, padY, padX),
+                        EdgeInsets(padY, padLeft, padY, padRight),
                         0.0,
                         0.0
                     )
@@ -216,7 +251,7 @@ object TripThumbnailCache {
                                     PointF(sc.x.toFloat(), sc.y.toFloat())
                                 }
                             }
-                            drawFlatRouteAndPins(
+                            drawVibrantRouteAndMarkers(
                                 canvas = overlay.canvas,
                                 screenSegments = screenSegs,
                                 transportMode = transportMode,
@@ -249,9 +284,9 @@ object TripThumbnailCache {
     }
 
     /**
-     * Strictly flat, solid route stroke and crisp START/END teardrop pins (no gradients, no glow).
+     * Draws a thicker vibrant route polyline with clean circular start/end pin markers.
      */
-    fun drawFlatRouteAndPins(
+    fun drawVibrantRouteAndMarkers(
         canvas: Canvas,
         screenSegments: List<List<PointF>>,
         transportMode: String,
@@ -261,24 +296,23 @@ object TripThumbnailCache {
         if (allPts.isEmpty()) return
 
         val routeColor = when (transportMode) {
-            "Walk" -> 0xFF10B981.toInt()
-            "Bike" -> 0xFFFF6D00.toInt()
-            "Car" -> 0xFF38BDF8.toInt()
-            else -> 0xFF10B981.toInt()
+            "Bike" -> ROUTE_BIKE_COLOR
+            "Car" -> ROUTE_CAR_COLOR
+            else -> ROUTE_WALK_COLOR
         }
-        val casingColor = if (isLight) Color.WHITE else 0xFF0F111A.toInt()
+        val casingColor = if (isLight) Color.argb(220, 255, 255, 255) else Color.argb(210, 13, 17, 23)
 
         val casingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = casingColor
             style = Paint.Style.STROKE
-            strokeWidth = 9f
+            strokeWidth = 11.5f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         val routePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = routeColor
             style = Paint.Style.STROKE
-            strokeWidth = 5.5f
+            strokeWidth = 6.8f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
@@ -294,37 +328,23 @@ object TripThumbnailCache {
             }
         }
 
-        drawFlatPin(canvas, allPts.first().x, allPts.first().y, routeColor, casingColor)
+        drawCircularPin(canvas, allPts.first().x, allPts.first().y, routeColor, casingColor, isEnd = false)
         if (allPts.size >= 2) {
-            drawFlatPin(canvas, allPts.last().x, allPts.last().y, routeColor, casingColor)
+            drawCircularPin(canvas, allPts.last().x, allPts.last().y, routeColor, casingColor, isEnd = true)
         }
     }
 
-    private fun drawFlatPin(
+    private fun drawCircularPin(
         canvas: Canvas,
-        tipX: Float,
-        tipY: Float,
+        cx: Float,
+        cy: Float,
         fillColor: Int,
-        borderColor: Int
+        casingColor: Int,
+        isEnd: Boolean
     ) {
-        val r = 9f
-        val cy = tipY - r * 1.4f
-        val path = Path().apply {
-            moveTo(tipX, tipY)
-            cubicTo(tipX - r * 0.2f, tipY - r * 0.55f, tipX - r, cy + r * 0.35f, tipX - r, cy)
-            arcTo(RectF(tipX - r, cy - r, tipX + r, cy + r), 180f, 180f, false)
-            cubicTo(tipX + r, cy + r * 0.35f, tipX + r * 0.2f, tipY - r * 0.55f, tipX, tipY)
-            close()
-        }
-        canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor })
-        canvas.drawPath(
-            path,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = borderColor
-                style = Paint.Style.STROKE
-                strokeWidth = 2f
-            }
-        )
-        canvas.drawCircle(tipX, cy, r * 0.38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        val outerR = if (isEnd) 9.5f else 8.0f
+        canvas.drawCircle(cx, cy, outerR + 3.0f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = casingColor })
+        canvas.drawCircle(cx, cy, outerR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor })
+        canvas.drawCircle(cx, cy, outerR * 0.42f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
     }
 }

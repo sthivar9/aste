@@ -36,6 +36,19 @@ fun modeAccentColor(transportMode: String): Color = when (transportMode) {
 
 fun astePaletteFor(isLight: Boolean, transportMode: String): AstePalette {
     val accent = modeAccentColor(transportMode)
+    val heroStart = if (isLight) Color(0xFF0284C7) else Color(0xFF22D3EE)
+    val heroMid = when {
+        isLight && transportMode == "Bike" -> Color(0xFFEA580C)
+        isLight -> Color(0xFF0F172A)
+        transportMode == "Bike" -> Color(0xFFFF8A2B)
+        transportMode == "Car" -> Color(0xFF60A5FA)
+        else -> Color(0xFF34D399)
+    }
+    val heroEnd = when {
+        !isLight && transportMode == "Bike" -> Color(0xFFFF4757)
+        isLight && transportMode == "Bike" -> Color(0xFFDC2626)
+        else -> accent
+    }
     return if (isLight) {
         AstePalette(
             isLight = true,
@@ -57,21 +70,21 @@ fun astePaletteFor(isLight: Boolean, transportMode: String): AstePalette {
             statClimb = Color(0xFF7C3AED),
             statCurrentStreak = Color(0xFFEA580C),
             statLongestStreak = Color(0xFFD97706),
-            heroDistanceStart = Color(0xFF0284C7),
-            heroDistanceMid = Color(0xFF0F172A),
-            heroDistanceEnd = accent
+            heroDistanceStart = heroStart,
+            heroDistanceMid = heroMid,
+            heroDistanceEnd = heroEnd
         )
     } else {
         AstePalette(
             isLight = false,
-            background = Color(0xFF0F111A),
-            surface = Color(0xFF171A26),
-            surfaceElevated = Color(0xFF1F2433),
-            border = Color(0xFF2A3042),
-            hairline = Color.White.copy(alpha = 0.08f),
-            closeButtonBg = Color(0xFF222738).copy(alpha = 0.90f),
-            textPrimary = Color(0xFFF8FAFC),
-            textSecondary = Color(0xFF94A3B8),
+            background = Color(0xFF0D1117),
+            surface = Color(0xFF161B22),
+            surfaceElevated = Color(0xFF1C232E),
+            border = Color(0xFF28313E),
+            hairline = Color.White.copy(alpha = 0.09f),
+            closeButtonBg = Color(0xFF1E2532).copy(alpha = 0.90f),
+            textPrimary = Color(0xFFF0F6FC),
+            textSecondary = Color(0xFF8B949E),
             modeAccent = accent,
             modeAccentSoft = accent.copy(alpha = 0.16f),
             prGold = Color(0xFFFBBF24),
@@ -82,9 +95,9 @@ fun astePaletteFor(isLight: Boolean, transportMode: String): AstePalette {
             statClimb = Color(0xFFA78BFA),
             statCurrentStreak = Color(0xFFF97316),
             statLongestStreak = Color(0xFFFBBF24),
-            heroDistanceStart = Color(0xFF38BDF8),
-            heroDistanceMid = Color(0xFFE2E8F0),
-            heroDistanceEnd = accent
+            heroDistanceStart = heroStart,
+            heroDistanceMid = heroMid,
+            heroDistanceEnd = heroEnd
         )
     }
 }

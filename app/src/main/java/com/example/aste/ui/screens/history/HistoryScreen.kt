@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -29,7 +29,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -62,6 +61,7 @@ import com.example.aste.ui.screens.history.components.TripHistoryTileCard
 import com.example.aste.ui.screens.history.components.TripThumbnailCache
 import com.example.aste.ui.screens.history.components.TripsAchievementStrip
 import com.example.aste.ui.screens.history.components.flatModeColor
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.theme.astePaletteFor
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.TripHistoryGrouping
@@ -125,25 +125,28 @@ fun HistoryScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Top header: bold "Trips" + flat rounded total pill
+            // Sleek Bold/ExtraBold Trips header with tight letter spacing
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
                     text = "Trips",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontFamily = PlusJakartaSansFontFamily,
+                    fontSize = 29.sp,
+                    lineHeight = 34.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.6).sp,
                     color = palette.textPrimary
                 )
                 if (sessions.isNotEmpty()) {
                     Surface(
-                        color = palette.surfaceElevated,
+                        color = palette.surfaceElevated.copy(alpha = 0.85f),
                         shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, palette.border)
+                        border = BorderStroke(0.8.dp, palette.hairline)
                     ) {
                         Text(
                             text = if (modeFilter == TripModeFilter.ALL) {
@@ -151,10 +154,11 @@ fun HistoryScreen(
                             } else {
                                 "${filteredSessions.size} of ${sessions.size}"
                             },
-                            fontSize = 12.sp,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -179,13 +183,15 @@ fun HistoryScreen(
                         )
                         Text(
                             text = "No Recorded Trips Yet",
-                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.textPrimary
                         )
                         Text(
                             text = "Start a trip on Home to record routes, speed, and elevation.",
-                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = PlusJakartaSansFontFamily,
+                            fontSize = 13.sp,
                             color = palette.textSecondary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -195,6 +201,7 @@ fun HistoryScreen(
                         ) {
                             Text(
                                 text = "Start a Trip",
+                                fontFamily = PlusJakartaSansFontFamily,
                                 color = Color(0xFF071A10),
                                 fontWeight = FontWeight.Bold
                             )
@@ -210,24 +217,28 @@ fun HistoryScreen(
                                 }
                             }
                         ) {
-                            Text("Create Test Trip", color = palette.textSecondary)
+                            Text(
+                                text = "Create Test Trip",
+                                fontFamily = PlusJakartaSansFontFamily,
+                                color = palette.textSecondary
+                            )
                         }
                     }
                 }
             } else {
-                // Flat vibrant segmented mode filter
+                // Tightened segmented mode filter bar
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, palette.border),
+                    border = BorderStroke(0.8.dp, palette.hairline),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
+                        .padding(horizontal = 20.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(4.dp),
+                            .padding(3.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         TripModeFilter.entries.forEach { filter ->
@@ -244,12 +255,13 @@ fun HistoryScreen(
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(if (selected) activeBg else Color.Transparent)
                                     .clickable { modeFilterName = filter.name }
-                                    .padding(vertical = 8.dp),
+                                    .padding(vertical = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = filter.label,
-                                    fontSize = 13.sp,
+                                    fontFamily = PlusJakartaSansFontFamily,
+                                    fontSize = 12.5.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) Color.White else palette.textSecondary
                                 )
@@ -258,7 +270,7 @@ fun HistoryScreen(
                     }
                 }
 
-                // Compact filtered summary line
+                // Tight summary stats line
                 if (filteredSessions.isNotEmpty()) {
                     Text(
                         text = buildString {
@@ -268,22 +280,22 @@ fun HistoryScreen(
                                 append(" • ${formatTotalDuration(totalFilteredDurSec)}")
                             }
                         },
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textSecondary,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 7.dp)
                     )
                 }
 
-                // Unlocked Achievements pill strip (jumps to Profile on "View all >")
+                // Compact Achievements pill strip
                 if (showAchievementsStrip && stripPills.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(2.dp))
                     TripsAchievementStrip(
                         pills = stripPills,
                         palette = palette,
                         onViewAllClick = { onViewAllAchievements?.invoke() }
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
                 if (filteredSessions.isEmpty()) {
@@ -295,32 +307,29 @@ fun HistoryScreen(
                     ) {
                         Text(
                             text = "No ${modeFilter.label.lowercase(Locale.US)} trips yet",
+                            fontFamily = PlusJakartaSansFontFamily,
                             fontSize = 14.sp,
                             color = palette.textSecondary
                         )
                     }
                 } else {
+                    // Frameless full-width vertical list separated only by subtle 1dp horizontal dividers
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            end = 16.dp,
-                            top = 2.dp,
-                            bottom = 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        contentPadding = PaddingValues(top = 0.dp, bottom = 96.dp)
                     ) {
                         dateGroups.forEach { group ->
                             item(key = "header-${group.title}") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
                                         text = group.title,
+                                        fontFamily = PlusJakartaSansFontFamily,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.textSecondary
@@ -334,19 +343,33 @@ fun HistoryScreen(
                                 }
                             }
 
-                            items(group.sessions, key = { it.id }) { session ->
-                                SwipeToDeleteTripItem(
-                                    session = session,
-                                    tileBadge = tripBadges[session.id],
-                                    mapStyleUri = mapStyleUri,
-                                    isLightTheme = isLightTheme,
-                                    loadTrackPoints = {
-                                        viewModel.getSessionDetails(session.id).second
-                                    },
-                                    onClick = { onTripSelected(session) },
-                                    onOriginCaptured = onTripOriginChanged,
-                                    onRequestDelete = { deleteCandidate = session }
-                                )
+                            itemsIndexed(
+                                items = group.sessions,
+                                key = { _, session -> session.id }
+                            ) { index, session ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    SwipeToDeleteTripItem(
+                                        session = session,
+                                        tileBadge = tripBadges[session.id],
+                                        mapStyleUri = mapStyleUri,
+                                        isLightTheme = isLightTheme,
+                                        loadTrackPoints = {
+                                            viewModel.getSessionDetails(session.id).second
+                                        },
+                                        onClick = { onTripSelected(session) },
+                                        onOriginCaptured = onTripOriginChanged,
+                                        onRequestDelete = { deleteCandidate = session }
+                                    )
+                                    if (index < group.sessions.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 20.dp)
+                                                .height(1.dp)
+                                                .background(palette.hairline)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -362,6 +385,7 @@ fun HistoryScreen(
                 title = {
                     Text(
                         text = "Delete Trip?",
+                        fontFamily = PlusJakartaSansFontFamily,
                         fontWeight = FontWeight.Bold,
                         color = palette.textPrimary
                     )
@@ -369,6 +393,7 @@ fun HistoryScreen(
                 text = {
                     Text(
                         text = "This ${session.transportMode} trip will be permanently deleted.",
+                        fontFamily = PlusJakartaSansFontFamily,
                         color = palette.textSecondary
                     )
                 },
@@ -378,12 +403,21 @@ fun HistoryScreen(
                         viewModel.deleteTrip(session.id)
                         deleteCandidate = null
                     }) {
-                        Text("Delete", color = Color(0xFFEF5350), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Delete",
+                            fontFamily = PlusJakartaSansFontFamily,
+                            color = Color(0xFFEF5350),
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { deleteCandidate = null }) {
-                        Text("Cancel", color = palette.textSecondary)
+                        Text(
+                            text = "Cancel",
+                            fontFamily = PlusJakartaSansFontFamily,
+                            color = palette.textSecondary
+                        )
                     }
                 }
             )
@@ -430,9 +464,8 @@ private fun SwipeToDeleteTripItem(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(18.dp))
                     .background(bgColor)
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 24.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
                 Icon(
@@ -460,7 +493,7 @@ private fun SwipeToDeleteTripItem(
 }
 
 /**
- * Backwards-compatible wrapper rendering the redesigned flat, colourful [TripHistoryTileCard].
+ * Backwards-compatible wrapper rendering the redesigned frameless [TripHistoryTileCard].
  * All new parameters have safe defaults so existing callers remain source-compatible.
  */
 @Composable

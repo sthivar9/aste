@@ -62,6 +62,10 @@ class ProfileStatsCalculatorTest {
             listOf(3L),
             ProfileStatsCalculator.filterSessions(sessions, ProfileTimeFilter.ALL, ProfileActivityScope.DRIVE, now).map { it.id }
         )
+        assertEquals(
+            listOf(1L, 2L, 4L),
+            ProfileStatsCalculator.filterSessions(sessions, ProfileTimeFilter.YEAR, ProfileActivityScope.ACTIVE, now).map { it.id }
+        )
     }
 
     @Test
