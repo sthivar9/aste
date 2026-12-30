@@ -1,7 +1,7 @@
 package com.example.aste.ui.screens.profile
 
-import androidx.compose.ui.graphics.Color
 import com.example.aste.data.db.entity.RideSessionEntity
+import com.example.aste.ui.screens.profile.components.computeAthleteLevel
 import com.example.aste.utils.DailyActivity
 import com.example.aste.utils.ModeSummary
 import com.example.aste.utils.PersonalRecords
@@ -10,22 +10,17 @@ import com.example.aste.utils.ProfileStatsCalculator
 import com.example.aste.utils.ProfileTimeFilter
 import com.example.aste.utils.TripStatsCalculator
 
-internal val ProfileWalkColor = Color(0xFF00E676)
-internal val ProfileBikeColor = Color(0xFFFFB300)
-internal val ProfileCarColor = Color(0xFF4FC3F7)
-internal val ProfileCardSurface = Color(0xFF151924)
-internal val ProfileCardBorder = Color.White.copy(alpha = 0.06f)
-
 /**
  * Aggregated pure-JVM dashboard model computed once per `(sessions, timeFilter, activityScope)` change.
  */
 internal data class ProfileDashboardData(
     val filteredSessions: List<RideSessionEntity>,
     val weeklyBars: List<DailyActivity>,
-    val activeStreakDays: Int,
-    val weeklyActiveDistKm: Double,
     val records: PersonalRecords,
     val modeBreakdown: List<ModeSummary>,
+    val allTimeDistanceMeters: Double,
+    val allTimeDurationSeconds: Long,
+    val athleteLevel: Int,
     val totalDistanceMeters: Double,
     val totalDurationSeconds: Long,
     val avgSpeedKmH: Double,
@@ -48,17 +43,14 @@ internal object ProfileStatsAggregator {
             ProfileTimeFilter.ALL,
             activityScope
         )
-        val activeOnly = ProfileStatsCalculator.filterSessions(
-            sessions,
-            ProfileTimeFilter.ALL,
-            ProfileActivityScope.ACTIVE
-        )
         val timeFilteredAllModes = ProfileStatsCalculator.filterSessions(
             sessions,
             timeFilter,
             ProfileActivityScope.ALL
         )
 
+        val allTimeDistM = sessions.sumOf { it.distanceMeters }
+        val allTimeDurSec = sessions.sumOf { it.durationSeconds }
         val totalDistM = filteredSessions.sumOf { it.distanceMeters }
         val totalDurSec = filteredSessions.sumOf { it.durationSeconds }
         val avgSpeedKmH = TripStatsCalculator.computeAverageSpeedKmH(totalDistM, totalDurSec)
@@ -66,10 +58,11 @@ internal object ProfileStatsAggregator {
         return ProfileDashboardData(
             filteredSessions = filteredSessions,
             weeklyBars = ProfileStatsCalculator.computeWeeklyBars(scopedAllTimeSessions),
-            activeStreakDays = ProfileStatsCalculator.computeActiveStreakDays(activeOnly),
-            weeklyActiveDistKm = ProfileStatsCalculator.computeWeeklyActiveDistanceKm(sessions),
             records = ProfileStatsCalculator.computePersonalRecords(filteredSessions),
             modeBreakdown = ProfileStatsCalculator.computeModeBreakdown(timeFilteredAllModes),
+            allTimeDistanceMeters = allTimeDistM,
+            allTimeDurationSeconds = allTimeDurSec,
+            athleteLevel = computeAthleteLevel(sessions.size, allTimeDistM / 1000.0),
             totalDistanceMeters = totalDistM,
             totalDurationSeconds = totalDurSec,
             avgSpeedKmH = avgSpeedKmH,

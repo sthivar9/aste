@@ -62,5 +62,8 @@ class ProfileStatsAggregatorTest {
         assertEquals(1, byMode["Car"]?.count)
         assertNotNull(activeDashboard.records.longestDistance)
         assertEquals(1L, activeDashboard.records.longestDistance?.id)
+        assertEquals(53_000.0, activeDashboard.allTimeDistanceMeters, 0.01)
+        assertEquals(5400L, activeDashboard.allTimeDurationSeconds)
+        assertEquals(2, activeDashboard.athleteLevel) // 53 km -> Level 2
     }
 }

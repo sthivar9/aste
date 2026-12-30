@@ -1,7 +1,17 @@
 package com.example.aste.ui.screens.home
 
 import android.util.Log
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,19 +62,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.components.floatingGlass
 import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.screens.home.components.ActiveRecordingHudCard
 import com.example.aste.ui.screens.home.components.BackgroundLocationRationaleDialog
 import com.example.aste.ui.screens.home.components.FloatingCircleIconButton
-import com.example.aste.ui.screens.home.components.GpsStatusPill
+import com.example.aste.ui.screens.home.components.LiveGpsStatusPill
 import com.example.aste.ui.screens.home.components.HomeMapActionStack
 import com.example.aste.ui.screens.home.components.LiquidGlassStatusBadge
 import com.example.aste.ui.screens.home.components.MapLayersFloatingMenu
 import com.example.aste.ui.screens.home.components.ModeChipSelector
 import com.example.aste.ui.screens.home.components.StopTripConfirmDialog
+import com.example.aste.ui.theme.MotionTokens
+import com.example.aste.ui.theme.pressScale
+import com.example.aste.ui.theme.rememberPressInteractionSource
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.LocationSettingsHelper
 import com.mapbox.android.gestures.MoveGestureDetector
@@ -102,12 +114,17 @@ fun HomeScreen(
     onSelectTransportMode: (Int) -> Unit = {},
     onOpenPowerSettings: () -> Unit = {},
     onMapLightModeChanged: (Boolean) -> Unit = {},
+    onMapStyleChanged: (String) -> Unit = {},
+    onSavingTripStart: () -> Unit = {},
     onTripSaved: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val isLandscapeCompact = LocalConfiguration.current.screenHeightDp < 480
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    // Collect ONLY map-relevant & low-frequency slices here so 1s timer, speed, distance,
+    // altitude, and accuracy jitter NEVER recompose HomeScreen or MapboxMap.
+    val mapState by viewModel.homeMapState.collectAsStateWithLifecycle()
+    val recordingStatus by viewModel.recordingStatusState.collectAsStateWithLifecycle()
     val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsStateWithLifecycle()
 
     var currentMapStyle by rememberSaveable { mutableStateOf(Style.DARK) }
@@ -116,9 +133,9 @@ fun HomeScreen(
     var mapWidthPx by remember { mutableIntStateOf(0) }
     var mapHeightPx by remember { mutableIntStateOf(0) }
 
-    val initialLat = uiState.currentLocation?.latitude ?: 37.7749
-    val initialLng = uiState.currentLocation?.longitude ?: -122.4194
-    val initialZoom = if (uiState.currentLocation != null) 15.5 else 12.0
+    val initialLat = mapState.currentLocation?.latitude ?: 37.7749
+    val initialLng = mapState.currentLocation?.longitude ?: -122.4194
+    val initialZoom = if (mapState.currentLocation != null) 15.5 else 12.0
     val initialIs3dEnabled = remember(context) { readPersisted3dEnabled(context) }
 
     val mapViewportState = rememberMapViewportState {
@@ -133,17 +150,17 @@ fun HomeScreen(
         mapViewportState = mapViewportState,
         initialEnabled = initialIs3dEnabled
     )
-    val expectedGpsIntervalMs = if (uiState.isRecordingSession) {
-        uiState.powerMode.intervalMs
+    val expectedGpsIntervalMs = if (mapState.isRecordingSession) {
+        mapState.powerMode.intervalMs
     } else {
         HeadingThresholds.DEFAULT_GPS_INTERVAL_MS
     }
     val cameraController = rememberHomeMapCameraController(
         mapViewportState = mapViewportState,
-        currentLocation = uiState.currentLocation,
+        currentLocation = mapState.currentLocation,
         is3dEnabled = map3dController.is3dEnabled,
         isCompactHeight = isLandscapeCompact,
-        isRecording = uiState.isRecordingSession,
+        isRecording = mapState.isRecordingSession,
         mapWidthPx = mapWidthPx,
         mapHeightPx = mapHeightPx,
         isActive = isActive,
@@ -157,8 +174,8 @@ fun HomeScreen(
     val permissionsState = rememberHomePermissionsState(
         viewModel = viewModel,
         cameraController = cameraController,
-        isRecordingSession = uiState.isRecordingSession,
-        isTracking = uiState.isTracking
+        isRecordingSession = mapState.isRecordingSession,
+        isTracking = mapState.isTracking
     )
 
     val mapInitOptions = remember(density) {
@@ -166,26 +183,26 @@ fun HomeScreen(
     }
 
     // Keep latest live route points accessible inside styleLoaded callbacks
-    val latestLiveRoutePoints by rememberUpdatedState(uiState.liveRoutePoints)
+    val latestLiveRoutePoints by rememberUpdatedState(mapState.liveRoutePoints)
 
     // Auto-dismiss Stop confirmation dialog if recording ends externally (e.g., from notification)
-    LaunchedEffect(uiState.isRecordingSession) {
-        if (!uiState.isRecordingSession) showStopConfirmDialog = false
+    LaunchedEffect(mapState.isRecordingSession) {
+        if (!mapState.isRecordingSession) showStopConfirmDialog = false
     }
 
     val isLightMap = currentMapStyle == Style.LIGHT || currentMapStyle == Style.STANDARD
     LaunchedEffect(isLightMap) { onMapLightModeChanged(isLightMap) }
+    LaunchedEffect(currentMapStyle) { onMapStyleChanged(currentMapStyle) }
     val palette = rememberFloatingChromePalette(isLightChrome = isLightMap)
     val glassModifier = Modifier.floatingGlass(hazeState = hazeState, palette = palette)
 
     val selectedModeName = HOME_TRANSPORT_MODES.getOrElse(transportModeIndex) { "Walk" }
-    val activeModeName = if (uiState.isRecordingSession) uiState.recordingTransportMode else selectedModeName
-    val gpsQuality = classifyGpsQuality(uiState.isGpsAvailable, uiState.gpsAccuracyMeters)
+    val activeModeName = if (recordingStatus.isRecordingSession) recordingStatus.recordingTransportMode else selectedModeName
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0F111A))
+            .background(Color(0xFF0D1117))
             .onSizeChanged {
                 mapWidthPx = it.width
                 mapHeightPx = it.height
@@ -264,8 +281,8 @@ fun HomeScreen(
 
             MapEffect(
                 permissionsState.isLocationPermissionGranted,
-                uiState.isPulsingPuckEnabled,
-                uiState.isGpsAvailable,
+                mapState.isPulsingPuckEnabled,
+                mapState.isGpsAvailable,
                 puckRefreshTrigger,
                 cameraController.recommendedPuckBearing
             ) { mapView ->
@@ -282,7 +299,7 @@ fun HomeScreen(
                             }
                             mapView.location.updateSettings {
                                 enabled = true
-                                pulsingEnabled = uiState.isPulsingPuckEnabled
+                                pulsingEnabled = mapState.isPulsingPuckEnabled
                                 puckBearingEnabled = true
                                 puckBearing = cameraController.recommendedPuckBearing
                             }
@@ -296,15 +313,14 @@ fun HomeScreen(
             }
 
             // Lightweight live trail updates as new points arrive
-            MapEffect(uiState.liveRoutePoints) { mapView ->
-                mapView.mapboxMap.getStyle { style -> updateLiveRouteSource(style, uiState.liveRoutePoints) }
+            MapEffect(mapState.liveRoutePoints) { mapView ->
+                mapView.mapboxMap.getStyle { style -> updateLiveRouteSource(style, mapState.liveRoutePoints) }
             }
         }
 
         // Floating overlays adapt to compact heights (landscape / split-screen) and respect display cutouts.
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isCompactHeight = maxHeight < 480.dp
-            val hasAltitude = uiState.altitudeMeters != null && uiState.altitudeMeters != 0.0
             val mapButtonSize = if (isCompactHeight) 40.dp else 48.dp
 
             HomeTopScrim(
@@ -329,15 +345,14 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    GpsStatusPill(
-                        quality = gpsQuality,
-                        accuracyMeters = uiState.gpsAccuracyMeters,
+                    LiveGpsStatusPill(
+                        gpsBadgeFlow = viewModel.gpsBadgeState,
                         palette = palette,
                         glassModifier = glassModifier
                     )
                     ModeChipSelector(
                         selectedIndex = transportModeIndex,
-                        enabled = !uiState.isRecordingSession,
+                        enabled = !recordingStatus.isRecordingSession,
                         onSelect = onSelectTransportMode,
                         palette = palette,
                         glassModifier = glassModifier
@@ -360,7 +375,7 @@ fun HomeScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = !uiState.isNetworkAvailable) {
+                AnimatedVisibility(visible = !mapState.isNetworkAvailable) {
                     LiquidGlassStatusBadge(
                         message = "Offline Mode • Cached map tiles",
                         iconColor = Color(0xFFFF9800),
@@ -383,54 +398,74 @@ fun HomeScreen(
             ) {
                 HomeMapActionStack(
                     isCompactHeight = isCompactHeight,
-                    showAltitudeBadge = if (isCompactHeight) !uiState.isRecordingSession && hasAltitude else hasAltitude,
-                    altitudeMeters = uiState.altitudeMeters,
+                    showAltitudeBadge = if (isCompactHeight) !recordingStatus.isRecordingSession else true,
+                    altitudeMeters = null,
                     is3dEnabled = map3dController.is3dEnabled,
                     currentMapBearing = cameraController.currentMapBearing,
                     isHeadingFollowEnabled = cameraController.isHeadingFollowEnabled,
                     isCompassHeading = cameraController.activeHeadingSource == HeadingSource.COMPASS,
                     isFollowingUser = cameraController.isFollowingUser,
-                    hasLocation = uiState.currentLocation != null,
+                    hasLocation = mapState.currentLocation != null,
                     buttonSize = mapButtonSize,
                     palette = palette,
                     glassModifier = glassModifier,
                     onToggle3d = {
-                        val loc = if (cameraController.isFollowingUser) uiState.currentLocation else null
+                        val loc = if (cameraController.isFollowingUser) mapState.currentLocation else null
                         map3dController.toggle3d(
                             anchorCenter = loc?.let { Point.fromLngLat(it.longitude, it.latitude) },
                             targetPaddingProvider = { targetIs3d -> cameraController.desiredPadding(for3d = targetIs3d) }
                         )
                     },
-                    onDirectionClick = { cameraController.onDirectionButtonClick(uiState.currentLocation) },
-                    onRecenterClick = { permissionsState.onMyPositionClick(uiState.currentLocation) },
-                    modifier = Modifier.align(Alignment.End)
+                    onDirectionClick = { cameraController.onDirectionButtonClick(mapState.currentLocation) },
+                    onRecenterClick = { permissionsState.onMyPositionClick(mapState.currentLocation) },
+                    modifier = Modifier.align(Alignment.End),
+                    altitudeIntFlow = viewModel.liveAltitudeIntMeters
                 )
 
-                Box(
+                // AnimatedContent + SizeTransform(clip = false) smoothly morphs height so the
+                // right-side floating action stack glides upward/downward without jumping.
+                AnimatedContent(
+                    targetState = recordingStatus.isRecordingSession,
+                    transitionSpec = {
+                        val enter = fadeIn(tween(MotionTokens.DurationHudEnter)) +
+                            slideInVertically(tween(MotionTokens.DurationHudEnter, easing = MotionTokens.StandardEasing)) { it / 3 } +
+                            scaleIn(initialScale = 0.96f, animationSpec = tween(MotionTokens.DurationHudEnter, easing = MotionTokens.StandardEasing))
+                        val exit = fadeOut(tween(MotionTokens.DurationExit)) +
+                            slideOutVertically(tween(MotionTokens.DurationExit, easing = MotionTokens.StandardEasing)) { it / 4 }
+                        (enter togetherWith exit) using SizeTransform(clip = false) { _, _ ->
+                            MotionTokens.smoothSpring()
+                        }
+                    },
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!uiState.isRecordingSession) {
-                        StartTrackingPill(
-                            compact = isCompactHeight,
-                            palette = palette,
-                            glassModifier = glassModifier,
-                            onClick = {
-                                permissionsState.onStartTrackingClick(
-                                    selectedModeName = selectedModeName,
-                                    currentLocation = uiState.currentLocation
-                                )
-                            }
-                        )
-                    } else {
-                        ActiveRecordingHudCard(
-                            viewModel = viewModel,
-                            activeModeName = activeModeName,
-                            palette = palette,
-                            glassModifier = glassModifier,
-                            compact = isCompactHeight,
-                            onRequestStop = { showStopConfirmDialog = true }
-                        )
+                    label = "homeBottomActionMorph"
+                ) { isRecording ->
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!isRecording) {
+                            StartTrackingPill(
+                                compact = isCompactHeight,
+                                palette = palette,
+                                glassModifier = glassModifier,
+                                onClick = {
+                                    permissionsState.onStartTrackingClick(
+                                        selectedModeName = selectedModeName,
+                                        currentLocation = mapState.currentLocation
+                                    )
+                                }
+                            )
+                        } else {
+                            ActiveRecordingHudCard(
+                                viewModel = viewModel,
+                                activeModeName = activeModeName,
+                                palette = palette,
+                                glassModifier = glassModifier,
+                                compact = isCompactHeight,
+                                onRequestStop = { showStopConfirmDialog = true }
+                            )
+                        }
                     }
                 }
             }
@@ -445,7 +480,7 @@ fun HomeScreen(
             onSelectLayer = { layer ->
                 currentMapStyle = layer.styleUri
                 if (layer.styleUri == Style.STANDARD && !map3dController.is3dEnabled) {
-                    val loc = if (cameraController.isFollowingUser) uiState.currentLocation else null
+                    val loc = if (cameraController.isFollowingUser) mapState.currentLocation else null
                     map3dController.set3dEnabled(
                         enabled = true,
                         anchorCenter = loc?.let { Point.fromLngLat(it.longitude, it.latitude) },
@@ -457,16 +492,17 @@ fun HomeScreen(
             onDismiss = { isLayersSheetOpen = false }
         )
 
-        if (showStopConfirmDialog) {
-            StopTripConfirmDialog(
-                activeModeName = activeModeName,
-                onConfirm = {
-                    showStopConfirmDialog = false
-                    viewModel.stopRecordingAndSave { savedId -> onTripSaved(savedId) }
-                },
-                onDismiss = { showStopConfirmDialog = false }
-            )
-        }
+        StopTripConfirmDialog(
+            visible = showStopConfirmDialog,
+            activeModeName = activeModeName,
+            onConfirm = {
+                // Open opaque Trip Complete overlay atomically BEFORE clearing recording HUD underneath
+                onSavingTripStart()
+                showStopConfirmDialog = false
+                viewModel.stopRecordingAndSave { savedId -> onTripSaved(savedId) }
+            },
+            onDismiss = { showStopConfirmDialog = false }
+        )
 
         if (permissionsState.showBackgroundLocationRationale) {
             BackgroundLocationRationaleDialog(
@@ -515,13 +551,19 @@ private fun StartTrackingPill(
     onClick: () -> Unit
 ) {
     val startPillShape = RoundedCornerShape(percent = 50)
+    val interactionSource = rememberPressInteractionSource()
     Row(
         modifier = Modifier
             .height(if (compact) 42.dp else 48.dp)
+            .pressScale(interactionSource)
             .clip(startPillShape)
             .then(glassModifier)
             .border(1.dp, palette.border, startPillShape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = if (compact) 20.dp else 24.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)

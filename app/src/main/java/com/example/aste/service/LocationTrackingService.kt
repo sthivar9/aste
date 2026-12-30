@@ -18,6 +18,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -48,12 +49,14 @@ class LocationTrackingService : Service() {
 
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private lateinit var notificationManager: NotificationManager
+    private var trackingWakeLock: PowerManager.WakeLock? = null
 
     private val locationHandlerThread = HandlerThread("LocationCallbackThread")
     private val serviceScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var notificationObserverJob: Job? = null
     private var isTrackingStarted = false
     private var currentIntervalMs = 2000L
+    private var activeSamplingProfile: SamplingProfile? = null
     private var isProviderReceiverRegistered = false
     private var isLocationUpdatesPaused = false
     private var lastNotificationSignature: String = ""
@@ -77,7 +80,18 @@ class LocationTrackingService : Service() {
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            result.lastLocation?.let { location ->
+            val locations = result.locations
+            if (locations.isEmpty()) return
+            // Process every fix in the batch chronologically so curved high-speed stretches aren't flattened.
+            val ordered = if (locations.size > 1) {
+                locations.sortedWith(
+                    compareBy<android.location.Location> { it.elapsedRealtimeNanos }
+                        .thenBy { it.time }
+                )
+            } else {
+                locations
+            }
+            for (location in ordered) {
                 LocationRepository.updateLocation(location, this@LocationTrackingService)
             }
         }
@@ -91,6 +105,11 @@ class LocationTrackingService : Service() {
         super.onCreate()
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        trackingWakeLock = powerManager?.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "aste:tracking_wakelock"
+        )?.apply { setReferenceCounted(false) }
         locationHandlerThread.start()
         createNotificationChannel()
     }
@@ -196,33 +215,29 @@ class LocationTrackingService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerFusedLocationUpdates(intervalMs: Long): Boolean {
+    private fun registerFusedLocationUpdates(intervalMs: Long, state: TrackingUiState = LocationRepository.uiState.value): Boolean {
         if (!hasLocationPermission()) return false
         return try {
             fusedLocationClient.removeLocationUpdates(locationCallback)
 
-            val requestBuilder = when {
-                intervalMs >= 30_000L -> LocationRequest.Builder(
-                    Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                    intervalMs
-                )
-                    .setMinUpdateIntervalMillis(intervalMs / 2)
-                    .setMinUpdateDistanceMeters(10f)
-                    .setMaxUpdateDelayMillis(intervalMs * 2)
-                intervalMs >= 10_000L -> LocationRequest.Builder(
-                    Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                    intervalMs
-                )
-                    .setMinUpdateIntervalMillis(intervalMs / 2)
-                    .setMinUpdateDistanceMeters(5f)
-                    .setMaxUpdateDelayMillis(intervalMs * 2)
-                else -> LocationRequest.Builder(
-                    Priority.PRIORITY_HIGH_ACCURACY,
-                    intervalMs
-                )
-                    .setMinUpdateIntervalMillis((intervalMs * 3) / 4)
-                    .setMinUpdateDistanceMeters(3f)
+            val profile = AdaptiveSamplingPolicy.resolve(
+                configuredIntervalMs = intervalMs,
+                isRecording = state.isRecordingSession,
+                isPaused = state.isPaused,
+                transportMode = state.recordingTransportMode,
+                currentSpeedKmH = (state.speedKmH ?: 0).toDouble(),
+                currentlyBoosted = activeSamplingProfile?.isHighSpeedBoost == true
+            )
+
+            val priority = if (profile.useHighAccuracy) {
+                Priority.PRIORITY_HIGH_ACCURACY
+            } else {
+                Priority.PRIORITY_BALANCED_POWER_ACCURACY
             }
+            val requestBuilder = LocationRequest.Builder(priority, profile.intervalMs)
+                .setMinUpdateIntervalMillis(profile.minUpdateIntervalMs)
+                .setMinUpdateDistanceMeters(profile.minUpdateDistanceMeters)
+                .setMaxUpdateDelayMillis(profile.maxUpdateDelayMs)
 
             val locationRequest = requestBuilder
                 .setWaitForAccurateLocation(false)
@@ -233,7 +248,14 @@ class LocationTrackingService : Service() {
                 locationCallback,
                 locationHandlerThread.looper
             )
+            activeSamplingProfile = profile
             isLocationUpdatesPaused = false
+            updateWakeLock(shouldHold = state.isRecordingSession && !state.isPaused)
+            Log.i(
+                TAG,
+                "Registered GPS updates: interval=${profile.intervalMs}ms, min=${profile.minUpdateIntervalMs}ms, " +
+                    "dist=${profile.minUpdateDistanceMeters}m, delay=${profile.maxUpdateDelayMs}ms, highSpeedBoost=${profile.isHighSpeedBoost}"
+            )
             true
         } catch (e: SecurityException) {
             Log.e(TAG, "SecurityException registering location updates", e)
@@ -249,9 +271,25 @@ class LocationTrackingService : Service() {
         try {
             fusedLocationClient.removeLocationUpdates(locationCallback)
             isLocationUpdatesPaused = true
+            activeSamplingProfile = null
+            updateWakeLock(shouldHold = false)
             Log.i(TAG, "Paused GPS updates to save battery while session is paused")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pause fused location updates", e)
+        }
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun updateWakeLock(shouldHold: Boolean) {
+        val wl = trackingWakeLock ?: return
+        try {
+            if (shouldHold && !wl.isHeld) {
+                wl.acquire(MAX_WAKELOCK_TIMEOUT_MS)
+            } else if (!shouldHold && wl.isHeld) {
+                wl.release()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to toggle tracking wake lock", e)
         }
     }
 
@@ -286,14 +324,28 @@ class LocationTrackingService : Service() {
         notificationObserverJob = serviceScope.launch {
             LocationRepository.uiState.collectLatest { state ->
                 if (!isTrackingStarted) return@collectLatest
-                // Keep GPS polling aligned with pause/resume regardless of whether triggered
-                // from the notification action or the in-app HUD button.
+                // Keep GPS polling and wake lock aligned with pause/resume regardless of source.
                 if (state.isRecordingSession && state.isPaused && !isLocationUpdatesPaused) {
                     pauseFusedLocationUpdates()
                 } else if (state.isRecordingSession && !state.isPaused && isLocationUpdatesPaused &&
                     LocationSettingsHelper.isDeviceLocationEnabled(this@LocationTrackingService)
                 ) {
-                    registerFusedLocationUpdates(currentIntervalMs)
+                    registerFusedLocationUpdates(currentIntervalMs, state)
+                } else if (!state.isPaused && LocationSettingsHelper.isDeviceLocationEnabled(this@LocationTrackingService)) {
+                    // Adapt sampling rate dynamically when entering/exiting high-speed Bike/Car segments.
+                    val desired = AdaptiveSamplingPolicy.resolve(
+                        configuredIntervalMs = currentIntervalMs,
+                        isRecording = state.isRecordingSession,
+                        isPaused = state.isPaused,
+                        transportMode = state.recordingTransportMode,
+                        currentSpeedKmH = (state.speedKmH ?: 0).toDouble(),
+                        currentlyBoosted = activeSamplingProfile?.isHighSpeedBoost == true
+                    )
+                    if (desired != activeSamplingProfile) {
+                        registerFusedLocationUpdates(currentIntervalMs, state)
+                    } else {
+                        updateWakeLock(shouldHold = state.isRecordingSession && !state.isPaused)
+                    }
                 }
                 val sig = buildSignature(state)
                 if (sig != lastNotificationSignature) {
@@ -317,6 +369,8 @@ class LocationTrackingService : Service() {
 
     private fun failAndStop() {
         isTrackingStarted = false
+        activeSamplingProfile = null
+        updateWakeLock(shouldHold = false)
         unregisterProviderReceiver()
         notificationObserverJob?.cancel()
         LocationRepository.updateTrackingStatus(false)
@@ -330,6 +384,8 @@ class LocationTrackingService : Service() {
             Log.e(TAG, "Failed to remove location updates", e)
         } finally {
             isTrackingStarted = false
+            activeSamplingProfile = null
+            updateWakeLock(shouldHold = false)
             unregisterProviderReceiver()
             notificationObserverJob?.cancel()
             LocationRepository.updateTrackingStatus(false)
@@ -347,6 +403,8 @@ class LocationTrackingService : Service() {
             Log.e(TAG, "Error removing updates in onDestroy", e)
         }
         isTrackingStarted = false
+        activeSamplingProfile = null
+        updateWakeLock(shouldHold = false)
         unregisterProviderReceiver()
         notificationObserverJob?.cancel()
         serviceScope.cancel()
@@ -491,5 +549,6 @@ class LocationTrackingService : Service() {
         private const val TAG = "LocationTrackingService"
         private const val CHANNEL_ID = "location_tracking_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val MAX_WAKELOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
     }
 }

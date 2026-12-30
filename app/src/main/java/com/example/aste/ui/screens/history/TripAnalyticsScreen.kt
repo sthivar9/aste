@@ -232,7 +232,7 @@ fun TripAnalyticsScreen(
                 )
 
                 MapOverlayHeader(
-                    title = "${session.transportMode} Trip",
+                    title = session.title?.takeIf { it.isNotBlank() } ?: "${session.transportMode} Trip",
                     subtitle = dateSubtitle,
                     modeIcon = modeIcon,
                     onBack = { isMapExpanded = false },
@@ -365,7 +365,7 @@ fun TripAnalyticsScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${session.transportMode} Trip",
+                                        text = session.title?.takeIf { it.isNotBlank() } ?: "${session.transportMode} Trip",
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Color.White,
@@ -373,11 +373,30 @@ fun TripAnalyticsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
+                                    val effortLabel = when (session.effortLevel) {
+                                        1 -> "Easy"
+                                        2 -> "Light"
+                                        3 -> "Steady"
+                                        4 -> "Hard"
+                                        5 -> "Max"
+                                        else -> null
+                                    }
+                                    val dateText = DateFormat.format("yyyy/MM/dd HH:mm", Date(session.startTimeMillis)).toString()
                                     Text(
-                                        text = DateFormat.format("yyyy/MM/dd HH:mm", Date(session.startTimeMillis)).toString(),
+                                        text = if (effortLabel != null) "$dateText • $effortLabel" else dateText,
                                         fontSize = 12.sp,
                                         color = Color.White.copy(alpha = 0.52f)
                                     )
+                                    session.note?.takeIf { it.isNotBlank() }?.let { note ->
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = note,
+                                            fontSize = 12.sp,
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
@@ -471,6 +490,19 @@ fun TripAnalyticsScreen(
                                     animFraction = anim
                                 )
                             }
+                            if ((session.transportMode == "Car" || session.transportMode == "Bike") &&
+                                analyticsData.accelerationStats.hasData
+                            ) {
+                                item {
+                                    com.example.aste.ui.screens.history.components.AccelerationStatsSection(
+                                        stats = analyticsData.accelerationStats,
+                                        animFraction = anim,
+                                        onJumpToIndex = { idx ->
+                                            replay.jumpToIndex(idx, enrichedPoints.size)
+                                        }
+                                    )
+                                }
+                            }
                             item { HorizontalDivider(color = Color.White.copy(alpha = 0.08f)) }
                         }
 
@@ -523,7 +555,7 @@ fun TripAnalyticsScreen(
                     }
 
                     MapOverlayHeader(
-                        title = "${session.transportMode} Trip",
+                        title = session.title?.takeIf { it.isNotBlank() } ?: "${session.transportMode} Trip",
                         subtitle = dateSubtitle,
                         modeIcon = modeIcon,
                         onBack = onBack,

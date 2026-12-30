@@ -10,12 +10,15 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import com.example.aste.ui.theme.pressScale
+import com.example.aste.ui.theme.rememberPressInteractionSource
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -428,14 +431,20 @@ fun Map3dToggleButton(
         label = "map3dFillColor"
     )
 
+    val interactionSource = rememberPressInteractionSource()
     Box(
         modifier = modifier
             .size(size)
+            .pressScale(interactionSource)
             .clip(CircleShape)
             .then(glassModifier)
             .background(fillColor)
             .border(width = 1.dp, color = palette.border, shape = CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {

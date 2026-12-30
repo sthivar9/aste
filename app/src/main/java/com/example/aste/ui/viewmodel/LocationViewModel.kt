@@ -12,11 +12,17 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aste.data.db.AppDatabase
+import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
+import com.example.aste.data.repository.CompleteTripUseCase
 import com.example.aste.data.repository.LocationRepository
+import com.example.aste.data.repository.RoomTripCompletionStore
+import com.example.aste.data.repository.TripCompletionResult
+import com.example.aste.data.repository.TripExportUseCase
 import com.example.aste.service.LocationTrackingService
 import com.example.aste.utils.LocationSettingsHelper
 import com.example.aste.utils.NetworkObserver
@@ -43,12 +49,144 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     /** Live tracking state (location, speed, altitude, GPS/network flags, recording). */
     val uiState: StateFlow<TrackingUiState> = LocationRepository.uiState
 
+    /** Low-frequency settings slice so MainScreen never recomposes on 1s timer or GPS ticks. */
+    data class TrackingSettingsState(
+        val isTracking: Boolean = false,
+        val isPulsingPuckEnabled: Boolean = true,
+        val powerMode: GpsPowerMode = GpsPowerMode.HIGH_ACCURACY
+    )
+
+    val trackingSettingsState: StateFlow<TrackingSettingsState> = LocationRepository.uiState
+        .map { TrackingSettingsState(it.isTracking, it.isPulsingPuckEnabled, it.powerMode) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                TrackingSettingsState(it.isTracking, it.isPulsingPuckEnabled, it.powerMode)
+            }
+        )
+
+    /** Recording status slice (changes only on start/stop/pause/resume/mode switch). */
+    data class RecordingStatusState(
+        val isRecordingSession: Boolean = false,
+        val isPaused: Boolean = false,
+        val recordingTransportMode: String = "Walk"
+    )
+
+    val recordingStatusState: StateFlow<RecordingStatusState> = LocationRepository.uiState
+        .map { RecordingStatusState(it.isRecordingSession, it.isPaused, it.recordingTransportMode) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                RecordingStatusState(it.isRecordingSession, it.isPaused, it.recordingTransportMode)
+            }
+        )
+
+    /** GPS pill slice (changes only when availability or rounded accuracy meters changes). */
+    data class GpsBadgeState(
+        val isGpsAvailable: Boolean = true,
+        val gpsAccuracyMeters: Float? = null
+    )
+
+    val gpsBadgeState: StateFlow<GpsBadgeState> = LocationRepository.uiState
+        .map { GpsBadgeState(it.isGpsAvailable, it.gpsAccuracyMeters?.toInt()?.toFloat()) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                GpsBadgeState(it.isGpsAvailable, it.gpsAccuracyMeters?.toInt()?.toFloat())
+            }
+        )
+
+    /** Isolated high-frequency primitive flows for standalone metric composables (zero map recomposition). */
+    val recordingDurationSeconds: StateFlow<Long> = LocationRepository.uiState
+        .map { it.recordingDurationSeconds }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.recordingDurationSeconds
+        )
+
+    val recordingDistanceMeters: StateFlow<Double> = LocationRepository.uiState
+        .map { it.recordingDistanceMeters }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.recordingDistanceMeters
+        )
+
+    val liveSpeedKmH: StateFlow<Int?> = LocationRepository.uiState
+        .map { it.speedKmH }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.speedKmH
+        )
+
+    val liveAltitudeIntMeters: StateFlow<Int?> = LocationRepository.uiState
+        .map { alt -> alt.altitudeMeters?.takeIf { it != 0.0 }?.toInt() }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.altitudeMeters?.takeIf { it != 0.0 }?.toInt()
+        )
+
+    /** Isolated map-only slice so timer, speed, distance, and altitude never recompose MapboxMap. */
+    data class HomeMapState(
+        val currentLocation: android.location.Location? = null,
+        val liveRoutePoints: List<Pair<Double, Double>> = emptyList(),
+        val isRecordingSession: Boolean = false,
+        val isTracking: Boolean = false,
+        val isPulsingPuckEnabled: Boolean = true,
+        val isGpsAvailable: Boolean = true,
+        val powerMode: GpsPowerMode = GpsPowerMode.HIGH_ACCURACY,
+        val isNetworkAvailable: Boolean = true
+    )
+
+    val homeMapState: StateFlow<HomeMapState> = LocationRepository.uiState
+        .map {
+            HomeMapState(
+                currentLocation = it.currentLocation,
+                liveRoutePoints = it.liveRoutePoints,
+                isRecordingSession = it.isRecordingSession,
+                isTracking = it.isTracking,
+                isPulsingPuckEnabled = it.isPulsingPuckEnabled,
+                isGpsAvailable = it.isGpsAvailable,
+                powerMode = it.powerMode,
+                isNetworkAvailable = it.isNetworkAvailable
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                HomeMapState(
+                    currentLocation = it.currentLocation,
+                    liveRoutePoints = it.liveRoutePoints,
+                    isRecordingSession = it.isRecordingSession,
+                    isTracking = it.isTracking,
+                    isPulsingPuckEnabled = it.isPulsingPuckEnabled,
+                    isGpsAvailable = it.isGpsAvailable,
+                    powerMode = it.powerMode,
+                    isNetworkAvailable = it.isNetworkAvailable
+                )
+            }
+        )
+
     /** Completed saved trips — excludes the empty in-progress stub row while recording. */
     val sessions: StateFlow<List<RideSessionEntity>> = combine(
         LocationRepository.sessions,
-        LocationRepository.uiState
-    ) { allSessions, state ->
-        val activeId = state.activeSessionId
+        LocationRepository.uiState.map { it.activeSessionId }.distinctUntilChanged()
+    ) { allSessions, activeId ->
         if (activeId != null) {
             allSessions.filterNot { it.id == activeId }
         } else {
@@ -75,6 +213,30 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
 
     private val _puckRefreshTrigger = MutableStateFlow(0)
     val puckRefreshTrigger: StateFlow<Int> = _puckRefreshTrigger.asStateFlow()
+
+    private val db = AppDatabase.getInstance(application)
+    private val achievementDao = db.achievementDao()
+    private val completeTripUseCase = CompleteTripUseCase(
+        store = RoomTripCompletionStore(application, db)
+    )
+    private val tripExportUseCase = TripExportUseCase(application, db)
+
+    private val _tripSavedState = MutableStateFlow<TripSavedUiState>(TripSavedUiState.Hidden)
+    val tripSavedState: StateFlow<TripSavedUiState> = _tripSavedState.asStateFlow()
+
+    val achievements: StateFlow<List<AchievementEntity>> = achievementDao.getAllAchievements()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    init {
+        viewModelScope.launch {
+            completeTripUseCase.reconcileAchievements()
+                .onFailure { Log.e(TAG, "Achievement reconciliation failed", it) }
+        }
+    }
 
     private var isAppInForeground = false
     private var isForegroundCallbackRegistered = false
@@ -314,11 +476,26 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         LocationRepository.resumeRecording()
     }
 
-    fun stopRecordingAndSave(onSaved: (Long) -> Unit = {}) {
-        LocationRepository.stopRecordingAndSave(getApplication()) { savedId ->
-            stopTrackingService()
-            onSaved(savedId)
+    fun beginSavingTrip() {
+        if (_tripSavedState.value is TripSavedUiState.Hidden) {
+            _tripSavedState.value = TripSavedUiState.Loading(sessionId = -1L)
         }
+    }
+
+    fun stopRecordingAndSave(onSaved: (Long) -> Unit = {}) {
+        LocationRepository.stopRecordingAndSave(
+            context = getApplication(),
+            onSaved = { savedId ->
+                stopTrackingService()
+                onSaved(savedId)
+            },
+            onFailed = {
+                stopTrackingService()
+                if ((_tripSavedState.value as? TripSavedUiState.Loading)?.sessionId == -1L) {
+                    _tripSavedState.value = TripSavedUiState.Hidden
+                }
+            }
+        )
     }
 
     suspend fun getSessionDetails(sessionId: Long): Pair<RideSessionEntity?, List<TrackPointEntity>> {
@@ -356,6 +533,161 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         } catch (e: Exception) {
             Log.e(TAG, "Failed to stop tracking service", e)
         }
+    }
+
+    sealed interface MetadataSaveState {
+        data object Idle : MetadataSaveState
+        data object Saving : MetadataSaveState
+        data object Saved : MetadataSaveState
+        data class Error(val message: String) : MetadataSaveState
+    }
+
+    sealed interface ExportState {
+        data object Idle : ExportState
+        data object Exporting : ExportState
+        data class Error(val message: String) : ExportState
+    }
+
+    sealed interface TripSavedUiState {
+        data object Hidden : TripSavedUiState
+        data class Loading(val sessionId: Long) : TripSavedUiState
+        data class Ready(
+            val result: TripCompletionResult,
+            val metadataSaveState: MetadataSaveState = MetadataSaveState.Idle,
+            val exportState: ExportState = ExportState.Idle
+        ) : TripSavedUiState
+        data class Error(val sessionId: Long, val message: String) : TripSavedUiState
+    }
+
+    fun openTripSavedSummary(sessionId: Long) {
+        val current = _tripSavedState.value
+        if (current is TripSavedUiState.Loading && current.sessionId == sessionId) return
+        if (current is TripSavedUiState.Ready && current.result.session.id == sessionId) return
+
+        _tripSavedState.value = TripSavedUiState.Loading(sessionId)
+        viewModelScope.launch {
+            completeTripUseCase.complete(sessionId)
+                .onSuccess { result ->
+                    _tripSavedState.value = TripSavedUiState.Ready(result = result)
+                }
+                .onFailure { error ->
+                    Log.e(TAG, "Failed to complete trip $sessionId", error)
+                    _tripSavedState.value = TripSavedUiState.Error(
+                        sessionId = sessionId,
+                        message = error.message ?: "Unable to load saved trip summary."
+                    )
+                }
+        }
+    }
+
+    fun restoreTripSavedSummary(sessionId: Long) {
+        if (_tripSavedState.value !is TripSavedUiState.Hidden) return
+        _tripSavedState.value = TripSavedUiState.Loading(sessionId)
+        viewModelScope.launch {
+            completeTripUseCase.loadSummary(sessionId)
+                .onSuccess { result ->
+                    _tripSavedState.value = TripSavedUiState.Ready(result = result)
+                }
+                .onFailure { error ->
+                    Log.e(TAG, "Failed to restore trip summary $sessionId", error)
+                    _tripSavedState.value = TripSavedUiState.Error(
+                        sessionId = sessionId,
+                        message = error.message ?: "Unable to restore trip summary."
+                    )
+                }
+        }
+    }
+
+    suspend fun saveTripMetadata(
+        sessionId: Long,
+        title: String?,
+        note: String?,
+        effortLevel: Int?
+    ): Result<RideSessionEntity> {
+        val currentReady = _tripSavedState.value as? TripSavedUiState.Ready
+        if (currentReady != null && currentReady.result.session.id == sessionId) {
+            _tripSavedState.value = currentReady.copy(metadataSaveState = MetadataSaveState.Saving)
+        }
+        val result = completeTripUseCase.saveMetadata(sessionId, title, note, effortLevel)
+        result
+            .onSuccess { updatedSession ->
+                val latest = _tripSavedState.value as? TripSavedUiState.Ready
+                if (latest != null && latest.result.session.id == sessionId) {
+                    _tripSavedState.value = latest.copy(
+                        result = latest.result.copy(session = updatedSession),
+                        metadataSaveState = MetadataSaveState.Saved
+                    )
+                }
+            }
+            .onFailure { error ->
+                Log.e(TAG, "Failed to save metadata for session $sessionId", error)
+                val latest = _tripSavedState.value as? TripSavedUiState.Ready
+                if (latest != null && latest.result.session.id == sessionId) {
+                    _tripSavedState.value = latest.copy(
+                        metadataSaveState = MetadataSaveState.Error(
+                            error.message ?: "Could not save trip details."
+                        )
+                    )
+                }
+            }
+        return result
+    }
+
+    suspend fun exportSummaryCardPng(
+        title: String,
+        isLight: Boolean,
+        mapStyleUri: String = if (isLight) com.mapbox.maps.Style.LIGHT else com.mapbox.maps.Style.DARK
+    ): Result<Intent> {
+        val current = _tripSavedState.value as? TripSavedUiState.Ready
+            ?: return Result.failure(IllegalStateException("Trip summary is not ready"))
+        if (current.exportState is ExportState.Exporting) {
+            return Result.failure(IllegalStateException("Export already in progress"))
+        }
+        _tripSavedState.value = current.copy(exportState = ExportState.Exporting)
+        val result = tripExportUseCase.exportSummaryCardPng(
+            session = current.result.session,
+            title = title,
+            isLight = isLight,
+            prCount = current.result.personalRecords.records.size,
+            achievementCount = current.result.newlyUnlockedAchievements.size,
+            trackPoints = current.result.trackPoints,
+            currentStreakDays = current.result.currentStreakDays,
+            longestStreakDays = current.result.longestStreakDays,
+            isFirstInMode = current.result.personalRecords.isFirstInMode,
+            unlockedAchievements = current.result.newlyUnlockedAchievements,
+            mapStyleUri = mapStyleUri
+        )
+        updateExportState(current.result.session.id, result)
+        return result
+    }
+
+    suspend fun exportTripGpx(): Result<Intent> {
+        val current = _tripSavedState.value as? TripSavedUiState.Ready
+            ?: return Result.failure(IllegalStateException("Trip summary is not ready"))
+        if (current.exportState is ExportState.Exporting) {
+            return Result.failure(IllegalStateException("Export already in progress"))
+        }
+        _tripSavedState.value = current.copy(exportState = ExportState.Exporting)
+        val result = tripExportUseCase.exportGpx(
+            session = current.result.session,
+            trackPoints = current.result.trackPoints
+        )
+        updateExportState(current.result.session.id, result)
+        return result
+    }
+
+    private fun updateExportState(sessionId: Long, result: Result<Intent>) {
+        val latest = _tripSavedState.value as? TripSavedUiState.Ready ?: return
+        if (latest.result.session.id != sessionId) return
+        _tripSavedState.value = latest.copy(
+            exportState = result.exceptionOrNull()?.let {
+                ExportState.Error(it.message ?: "Export failed. Please try again.")
+            } ?: ExportState.Idle
+        )
+    }
+
+    fun dismissTripSaved() {
+        _tripSavedState.value = TripSavedUiState.Hidden
     }
 
     companion object {

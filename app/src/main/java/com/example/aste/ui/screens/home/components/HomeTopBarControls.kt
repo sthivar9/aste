@@ -1,8 +1,12 @@
 package com.example.aste.ui.screens.home.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -21,21 +26,44 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.model.GpsSignalQuality
+import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.screens.home.HomeAccentAmber
 import com.example.aste.ui.screens.home.HomeAccentGreen
 import com.example.aste.ui.screens.home.HomeAccentRed
+import com.example.aste.ui.theme.MotionTokens
+import com.example.aste.ui.viewmodel.LocationViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
+
+@Composable
+internal fun LiveGpsStatusPill(
+    gpsBadgeFlow: StateFlow<LocationViewModel.GpsBadgeState>,
+    palette: FloatingChromePalette,
+    glassModifier: Modifier
+) {
+    val gpsBadge by gpsBadgeFlow.collectAsStateWithLifecycle()
+    val quality = classifyGpsQuality(gpsBadge.isGpsAvailable, gpsBadge.gpsAccuracyMeters)
+    GpsStatusPill(
+        quality = quality,
+        accuracyMeters = gpsBadge.gpsAccuracyMeters,
+        palette = palette,
+        glassModifier = glassModifier
+    )
+}
 
 @Composable
 internal fun GpsStatusPill(
@@ -44,11 +72,15 @@ internal fun GpsStatusPill(
     palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
-    val dotColor = when (quality) {
-        GpsSignalQuality.STRONG -> HomeAccentGreen
-        GpsSignalQuality.WEAK -> HomeAccentAmber
-        GpsSignalQuality.LOST -> HomeAccentRed
-    }
+    val dotColor by animateColorAsState(
+        targetValue = when (quality) {
+            GpsSignalQuality.STRONG -> HomeAccentGreen
+            GpsSignalQuality.WEAK -> HomeAccentAmber
+            GpsSignalQuality.LOST -> HomeAccentRed
+        },
+        animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+        label = "gpsDotColor"
+    )
     val label = when {
         quality == GpsSignalQuality.LOST -> "No GPS"
         accuracyMeters != null -> "${accuracyMeters.toInt()}m"
@@ -86,6 +118,8 @@ private val TransportModeItems = listOf(
     Icons.Default.DirectionsCar to "Car"
 )
 
+private val ModeSlotWidth = 40.dp
+
 @Composable
 internal fun ModeChipSelector(
     selectedIndex: Int,
@@ -94,34 +128,71 @@ internal fun ModeChipSelector(
     palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
-    Row(
+    val safeIndex = selectedIndex.coerceIn(0, TransportModeItems.lastIndex)
+    // GPU-only sliding pill highlight: animated offset is read strictly inside graphicsLayer
+    val animatedIndexState = animateFloatAsState(
+        targetValue = safeIndex.toFloat(),
+        animationSpec = MotionTokens.snappySpring(),
+        label = "modeChipSlide"
+    )
+    val disabledAlphaState = animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.7f,
+        animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+        label = "modeChipAlpha"
+    )
+
+    Box(
         modifier = Modifier
             .height(40.dp)
             .clip(RoundedCornerShape(percent = 50))
             .then(glassModifier)
             .border(1.dp, palette.border, RoundedCornerShape(percent = 50))
-            .alpha(if (enabled) 1f else 0.7f)
-            .padding(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            .graphicsLayer { alpha = disabledAlphaState.value }
+            .padding(3.dp)
     ) {
-        TransportModeItems.forEachIndexed { index, (icon, label) ->
-            val selected = index == selectedIndex
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(if (selected) palette.activePill else Color.Transparent)
-                    .clickable(enabled = enabled) { onSelect(index) }
-                    .padding(horizontal = 11.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (selected) palette.contentPrimary else palette.contentSecondary,
-                    modifier = Modifier.size(18.dp)
+        // Sliding active pill background behind the 3 mode icons
+        Box(
+            modifier = Modifier
+                .width(ModeSlotWidth)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    translationX = animatedIndexState.value * ModeSlotWidth.toPx()
+                }
+                .clip(RoundedCornerShape(percent = 50))
+                .background(palette.activePill)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxHeight(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TransportModeItems.forEachIndexed { index, (icon, label) ->
+                val selected = index == safeIndex
+                val tint by animateColorAsState(
+                    targetValue = if (selected) palette.contentPrimary else palette.contentSecondary,
+                    animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+                    label = "modeIconTint_$index"
                 )
+                val interactionSource = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .width(ModeSlotWidth)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(percent = 50))
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = interactionSource,
+                            indication = null
+                        ) { onSelect(index) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = tint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

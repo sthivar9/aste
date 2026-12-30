@@ -311,6 +311,7 @@ object LocationRepository {
 
         if (!accepted.isAccurateForRecording) return
 
+        val fixTimeMillis = accepted.location.time.takeIf { it > 0L } ?: nowMillis
         val recorded = sessionAccumulator.recordSample(
             latitude = accepted.location.latitude,
             longitude = accepted.location.longitude,
@@ -318,6 +319,7 @@ object LocationRepository {
             rawAltitudeMeters = accepted.rawAltitudeMeters,
             filteredAltitudeMeters = accepted.filteredAltitudeMeters,
             nowMillis = nowMillis,
+            fixTimeMillis = fixTimeMillis,
             onOutlierRejected = { message -> Log.w(TAG, message) }
         ) ?: return
 
@@ -350,15 +352,23 @@ object LocationRepository {
         )
     }
 
-    fun stopRecordingAndSave(context: Context? = null, onSaved: ((Long) -> Unit)? = null) {
+    fun stopRecordingAndSave(
+        context: Context? = null,
+        onSaved: ((Long) -> Unit)? = null,
+        onFailed: (() -> Unit)? = null
+    ) {
         scope.launch {
             val endMillis = System.currentTimeMillis()
             recordingMutex.withLock {
-                val snapshot = sessionAccumulator.finish(endMillis) ?: return@withLock
+                val snapshot = sessionAccumulator.finish(endMillis) ?: run {
+                    onFailed?.let { cb -> mainHandler.post { cb() } }
+                    return@withLock
+                }
                 timerTicker.stop()
 
                 val dao = db()?.rideSessionDao() ?: run {
                     Log.e(TAG, "stopRecordingAndSave: DB not initialised — trip data lost!")
+                    onFailed?.let { cb -> mainHandler.post { cb() } }
                     return@withLock
                 }
 
@@ -411,6 +421,7 @@ object LocationRepository {
                     onSaved?.let { cb -> mainHandler.post { cb(snapshot.sessionId) } }
                 } catch (e: Exception) {
                     Log.e(TAG, "stopRecordingAndSave DB write failed", e)
+                    onFailed?.let { cb -> mainHandler.post { cb() } }
                 }
             }
 

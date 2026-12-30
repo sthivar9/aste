@@ -7,7 +7,8 @@ import java.util.Locale
 enum class ProfileTimeFilter(val label: String) {
     WEEK("Week"),
     MONTH("Month"),
-    ALL("All")
+    ALL("All"),
+    YEAR("Year")
 }
 
 enum class ProfileActivityScope(val label: String) {
@@ -52,6 +53,7 @@ object ProfileStatsCalculator {
             // Match calendar-day boundaries used by computeWeeklyBars & computeWeeklyActiveDistanceKm.
             ProfileTimeFilter.WEEK -> startOfDayMillis(nowMillis) - 6L * ONE_DAY_MILLIS
             ProfileTimeFilter.MONTH -> startOfDayMillis(nowMillis) - 29L * ONE_DAY_MILLIS
+            ProfileTimeFilter.YEAR -> startOfDayMillis(nowMillis) - 364L * ONE_DAY_MILLIS
             ProfileTimeFilter.ALL -> Long.MIN_VALUE
         }
 

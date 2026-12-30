@@ -16,5 +16,9 @@ data class RideSessionEntity(
     val minElevationMeters: Double,
     val maxElevationMeters: Double,
     val elevationGainMeters: Double,
-    val routeGeoJson: String
+    val routeGeoJson: String,
+    val title: String? = null,
+    val note: String? = null,
+    val effortLevel: Int? = null,
+    val isPersonalRecord: Boolean = false
 )

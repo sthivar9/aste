@@ -1,6 +1,7 @@
 package com.example.aste.ui.screens.history
 
 import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.utils.AccelerationStats
 import com.example.aste.utils.EnrichedTrackPoint
 import com.example.aste.utils.MovingTimeStats
 import com.example.aste.utils.SpeedDistribution
@@ -26,7 +27,8 @@ internal data class TripAnalyticsComputedData(
         movingAvgSpeedKmH = 0.0
     ),
     val tripPeaks: TripPeaks = TripPeaks(topSpeedIndex = null, highestElevationIndex = null),
-    val highlights: List<TripHighlight> = emptyList()
+    val highlights: List<TripHighlight> = emptyList(),
+    val accelerationStats: AccelerationStats = AccelerationStats()
 )
 
 internal fun computeTripAnalyticsData(
@@ -45,6 +47,11 @@ internal fun computeTripAnalyticsData(
     )
     val tripPeaks = TripAnalytics.findTripPeaks(enrichedPoints, hasElevation)
     val highlights = TripAnalytics.computeHighlights(enrichedPoints, movingStats, tripPeaks, hasElevation)
+    val accelerationStats = if (transportMode == "Car" || transportMode == "Bike") {
+        TripAnalytics.computeAccelerationStats(enrichedPoints)
+    } else {
+        AccelerationStats()
+    }
 
     return TripAnalyticsComputedData(
         enrichedPoints = enrichedPoints,
@@ -54,6 +61,7 @@ internal fun computeTripAnalyticsData(
         hasElevation = hasElevation,
         movingStats = movingStats,
         tripPeaks = tripPeaks,
-        highlights = highlights
+        highlights = highlights,
+        accelerationStats = accelerationStats
     )
 }

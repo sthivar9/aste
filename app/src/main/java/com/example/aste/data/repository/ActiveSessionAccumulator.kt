@@ -50,7 +50,9 @@ internal class ActiveSessionAccumulator(
     private var lastLng = 0.0
     private var hasLastRecordedPoint = false
     private var lastRecordedTimeMillis: Long? = null
+    private var lastRecordedFixTimeMillis: Long? = null
     private var lastValidAltitudeMeters: Double? = null
+    private var consecutiveOutliers = mutableListOf<Triple<Double, Double, Pair<Long, Double>>>()
 
     private var totalDistanceMeters = 0.0
     private var maxSpeedKmH = 0.0
@@ -73,7 +75,9 @@ internal class ActiveSessionAccumulator(
             sessionStartTimeMillis = startTimeMillis
             hasLastRecordedPoint = false
             lastRecordedTimeMillis = null
+            lastRecordedFixTimeMillis = null
             lastValidAltitudeMeters = null
+            consecutiveOutliers.clear()
             totalDistanceMeters = 0.0
             maxSpeedKmH = 0.0
             minElevationMeters = Double.MAX_VALUE
@@ -90,6 +94,7 @@ internal class ActiveSessionAccumulator(
         if (!isRecording || isPaused) return null
         isPaused = true
         pauseStartMillis = nowMillis
+        consecutiveOutliers.clear()
         PendingSessionRecord(
             sessionId = currentSessionId,
             pausedDurationMillis = pausedDurationMillis,
@@ -111,7 +116,9 @@ internal class ActiveSessionAccumulator(
         isPaused = false
         hasLastRecordedPoint = false
         lastRecordedTimeMillis = null
+        lastRecordedFixTimeMillis = null
         lastValidAltitudeMeters = null
+        consecutiveOutliers.clear()
         PendingSessionRecord(
             sessionId = currentSessionId,
             pausedDurationMillis = pausedDurationMillis,
@@ -149,9 +156,12 @@ internal class ActiveSessionAccumulator(
         rawAltitudeMeters: Double?,
         filteredAltitudeMeters: Double?,
         nowMillis: Long,
+        fixTimeMillis: Long = nowMillis,
         onOutlierRejected: ((String) -> Unit)? = null
     ): RecordedSampleResult? = synchronized(lock) {
         if (!isRecording || isPaused) return null
+
+        val effectiveFixTime = if (fixTimeMillis > 0L) fixTimeMillis else nowMillis
 
         if (!hasLastRecordedPoint) {
             if (speedKmH > TripStatsCalculator.maxPlausibleSpeedKmH(transportMode)) {
@@ -164,26 +174,42 @@ internal class ActiveSessionAccumulator(
             lastLng = longitude
             hasLastRecordedPoint = true
             lastRecordedTimeMillis = nowMillis
+            lastRecordedFixTimeMillis = effectiveFixTime
+            consecutiveOutliers.clear()
             appendLivePoint(latitude, longitude)
         } else {
             val deltaDist = TripStatsCalculator.haversineDistanceMeters(
                 lastLat, lastLng,
                 latitude, longitude
             )
-            val deltaTimeMs = nowMillis - (lastRecordedTimeMillis ?: nowMillis)
+            val prevFixTime = lastRecordedFixTimeMillis ?: effectiveFixTime
+            val deltaTimeMs = (effectiveFixTime - prevFixTime).coerceAtLeast(0L)
             if (!TripStatsCalculator.isPlausibleMovement(deltaDist, deltaTimeMs, speedKmH, transportMode)) {
-                onOutlierRejected?.invoke(
-                    "Rejected GPS outlier jump ($transportMode): %.1fm in ${deltaTimeMs}ms (reported %.1f km/h)"
-                        .format(deltaDist, speedKmH)
-                )
-                return null
-            }
-            if (deltaDist >= TripStatsCalculator.MIN_DISTANCE_DELTA_METERS) {
-                totalDistanceMeters += deltaDist
-                lastLat = latitude
-                lastLng = longitude
-                lastRecordedTimeMillis = nowMillis
-                appendLivePoint(latitude, longitude)
+                if (canReanchorFromConsecutiveOutliers(latitude, longitude, effectiveFixTime, speedKmH)) {
+                    // Trajectory is real and consistent across multiple fixes — re-anchor to stop dropping points.
+                    consecutiveOutliers.clear()
+                    lastLat = latitude
+                    lastLng = longitude
+                    lastRecordedTimeMillis = nowMillis
+                    lastRecordedFixTimeMillis = effectiveFixTime
+                    appendLivePoint(latitude, longitude)
+                } else {
+                    onOutlierRejected?.invoke(
+                        "Rejected GPS outlier jump ($transportMode): %.1fm in ${deltaTimeMs}ms (reported %.1f km/h)"
+                            .format(deltaDist, speedKmH)
+                    )
+                    return null
+                }
+            } else {
+                consecutiveOutliers.clear()
+                if (deltaDist >= TripStatsCalculator.MIN_DISTANCE_DELTA_METERS) {
+                    totalDistanceMeters += deltaDist
+                    lastLat = latitude
+                    lastLng = longitude
+                    lastRecordedTimeMillis = nowMillis
+                    lastRecordedFixTimeMillis = effectiveFixTime
+                    appendLivePoint(latitude, longitude)
+                }
             }
         }
 
@@ -279,8 +305,37 @@ internal class ActiveSessionAccumulator(
         }
     }
 
+    /**
+     * Prevents permanent rejection lockout if the rider genuinely moved/re-acquired signal far
+     * from the previous point: when [REANCHOR_MIN_CONSECUTIVE_FIXES] consecutive fixes are
+     * mutually consistent (speed within mode ceiling and plausible inter-fix jump), re-anchor.
+     */
+    private fun canReanchorFromConsecutiveOutliers(
+        latitude: Double,
+        longitude: Double,
+        fixTimeMillis: Long,
+        speedKmH: Double
+    ): Boolean {
+        val maxSpeed = TripStatsCalculator.maxPlausibleSpeedKmH(transportMode)
+        if (!speedKmH.isFinite() || speedKmH < 0.0 || speedKmH > maxSpeed) {
+            consecutiveOutliers.clear()
+            return false
+        }
+        val prev = consecutiveOutliers.lastOrNull()
+        if (prev != null) {
+            val prevDist = TripStatsCalculator.haversineDistanceMeters(prev.first, prev.second, latitude, longitude)
+            val prevDt = (fixTimeMillis - prev.third.first).coerceAtLeast(0L)
+            if (!TripStatsCalculator.isPlausibleMovement(prevDist, prevDt, speedKmH, transportMode)) {
+                consecutiveOutliers.clear()
+            }
+        }
+        consecutiveOutliers.add(Triple(latitude, longitude, fixTimeMillis to speedKmH))
+        return consecutiveOutliers.size >= REANCHOR_MIN_CONSECUTIVE_FIXES
+    }
+
     companion object {
         const val DEFAULT_MAX_LIVE_ROUTE_POINTS = 500
+        private const val REANCHOR_MIN_CONSECUTIVE_FIXES = 3
 
         /**
          * Pure helper computing active (non-paused) elapsed seconds for a recording session.
