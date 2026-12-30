@@ -1,60 +1,78 @@
 package com.example.aste.ui.screens.history
 
-import android.text.format.DateFormat
+import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsBike
-import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.aste.R
 import com.example.aste.data.db.entity.RideSessionEntity
+import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.ui.screens.history.components.TripHistoryTileCard
+import com.example.aste.ui.screens.history.components.TripThumbnailCache
+import com.example.aste.ui.screens.history.components.TripsAchievementStrip
+import com.example.aste.ui.screens.history.components.flatModeColor
+import com.example.aste.ui.theme.astePaletteFor
 import com.example.aste.ui.viewmodel.LocationViewModel
-import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.TripHistoryGrouping
 import com.example.aste.utils.TripModeFilter
-import com.example.aste.utils.formatDuration
+import com.example.aste.utils.TripPillAnalyzer
+import com.example.aste.utils.TripTileBadge
 import com.example.aste.utils.formatTotalDuration
-import java.util.Date
+import com.mapbox.maps.Style
 import java.util.Locale
 
-private val ModeWalkColor = Color(0xFF00E676)
-private val ModeBikeColor = Color(0xFFFF9100)
-private val ModeCarColor = Color(0xFF4FC3F7)
+private val FilterAllActiveColor = Color(0xFF3B82F6)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,10 +81,16 @@ fun HistoryScreen(
     viewModel: LocationViewModel = viewModel(),
     onTripSelected: (RideSessionEntity) -> Unit = {},
     onTripOriginChanged: (Offset) -> Unit = {},
-    onStartTripClick: () -> Unit = {}
+    onStartTripClick: () -> Unit = {},
+    isLightTheme: Boolean = false,
+    mapStyleUri: String = if (isLightTheme) Style.LIGHT else Style.DARK,
+    showAchievementsStrip: Boolean = true,
+    onViewAllAchievements: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
+    val achievements by viewModel.achievements.collectAsStateWithLifecycle()
+    val palette = remember(isLightTheme) { astePaletteFor(isLight = isLightTheme, transportMode = "Walk") }
 
     var modeFilterName by rememberSaveable { mutableStateOf(TripModeFilter.ALL.name) }
     val modeFilter = remember(modeFilterName) {
@@ -81,6 +105,12 @@ fun HistoryScreen(
     val dateGroups = remember(filteredSessions) {
         TripHistoryGrouping.groupByDate(filteredSessions)
     }
+    val tripBadges = remember(sessions, achievements) {
+        TripPillAnalyzer.analyzeAll(sessions = sessions, achievements = achievements)
+    }
+    val stripPills = remember(achievements) {
+        TripPillAnalyzer.buildUnlockedStripPills(achievements = achievements)
+    }
 
     val totalFilteredDistKm = filteredSessions.sumOf { it.distanceMeters } / 1000.0
     val totalFilteredDurSec = filteredSessions.sumOf { it.durationSeconds }
@@ -88,18 +118,18 @@ fun HistoryScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0F111A))
+            .background(palette.background)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Clean flat top header matching Profile & Trip Analytics
+            // Top header: bold "Trips" + flat rounded total pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -107,18 +137,26 @@ fun HistoryScreen(
                     text = "Trips",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = palette.textPrimary
                 )
                 if (sessions.isNotEmpty()) {
-                    Text(
-                        text = if (modeFilter == TripModeFilter.ALL) {
-                            "${sessions.size} total"
-                        } else {
-                            "${filteredSessions.size} of ${sessions.size}"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
+                    Surface(
+                        color = palette.surfaceElevated,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, palette.border)
+                    ) {
+                        Text(
+                            text = if (modeFilter == TripModeFilter.ALL) {
+                                "${sessions.size} total"
+                            } else {
+                                "${filteredSessions.size} of ${sessions.size}"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
 
@@ -137,23 +175,23 @@ fun HistoryScreen(
                             imageVector = Icons.Default.History,
                             contentDescription = null,
                             modifier = Modifier.size(48.dp),
-                            tint = Color.White.copy(alpha = 0.35f)
+                            tint = palette.textSecondary.copy(alpha = 0.5f)
                         )
                         Text(
                             text = "No Recorded Trips Yet",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = palette.textPrimary
                         )
                         Text(
                             text = "Start a trip on Home to record routes, speed, and elevation.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.58f)
+                            color = palette.textSecondary
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Button(
                             onClick = onStartTripClick,
-                            colors = ButtonDefaults.buttonColors(containerColor = ModeWalkColor)
+                            colors = ButtonDefaults.buttonColors(containerColor = flatModeColor("Walk"))
                         ) {
                             Text(
                                 text = "Start a Trip",
@@ -172,38 +210,50 @@ fun HistoryScreen(
                                 }
                             }
                         ) {
-                            Text("Create Test Trip", color = Color.White.copy(alpha = 0.65f))
+                            Text("Create Test Trip", color = palette.textSecondary)
                         }
                     }
                 }
             } else {
-                // Mode filter pills
-                Row(
+                // Flat vibrant segmented mode filter
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, palette.border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF191C29))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TripModeFilter.entries.forEach { filter ->
-                        val selected = filter == modeFilter
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (selected) Color(0xFF2E3347) else Color.Transparent)
-                                .clickable { modeFilterName = filter.name }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = filter.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.52f)
-                            )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        TripModeFilter.entries.forEach { filter ->
+                            val selected = filter == modeFilter
+                            val activeBg = when (filter) {
+                                TripModeFilter.ALL -> FilterAllActiveColor
+                                TripModeFilter.WALK -> flatModeColor("Walk")
+                                TripModeFilter.BIKE -> flatModeColor("Bike")
+                                TripModeFilter.CAR -> flatModeColor("Car")
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) activeBg else Color.Transparent)
+                                    .clickable { modeFilterName = filter.name }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) Color.White else palette.textSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -219,9 +269,21 @@ fun HistoryScreen(
                             }
                         },
                         fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.52f),
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                     )
+                }
+
+                // Unlocked Achievements pill strip (jumps to Profile on "View all >")
+                if (showAchievementsStrip && stripPills.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    TripsAchievementStrip(
+                        pills = stripPills,
+                        palette = palette,
+                        onViewAllClick = { onViewAllAchievements?.invoke() }
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
 
                 if (filteredSessions.isEmpty()) {
@@ -234,11 +296,10 @@ fun HistoryScreen(
                         Text(
                             text = "No ${modeFilter.label.lowercase(Locale.US)} trips yet",
                             fontSize = 14.sp,
-                            color = Color.White.copy(alpha = 0.55f)
+                            color = palette.textSecondary
                         )
                     }
                 } else {
-                    // Scrolls smoothly behind the translucent floating bottom nav bar
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
@@ -251,22 +312,37 @@ fun HistoryScreen(
                     ) {
                         dateGroups.forEach { group ->
                             item(key = "header-${group.title}") {
-                                Text(
-                                    text = group.title,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White.copy(alpha = 0.55f),
-                                    modifier = Modifier.padding(
-                                        start = 4.dp,
-                                        top = 8.dp,
-                                        bottom = 2.dp
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = group.title,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textSecondary
                                     )
-                                )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(1.dp)
+                                            .background(palette.hairline)
+                                    )
+                                }
                             }
 
                             items(group.sessions, key = { it.id }) { session ->
                                 SwipeToDeleteTripItem(
                                     session = session,
+                                    tileBadge = tripBadges[session.id],
+                                    mapStyleUri = mapStyleUri,
+                                    isLightTheme = isLightTheme,
+                                    loadTrackPoints = {
+                                        viewModel.getSessionDetails(session.id).second
+                                    },
                                     onClick = { onTripSelected(session) },
                                     onOriginCaptured = onTripOriginChanged,
                                     onRequestDelete = { deleteCandidate = session }
@@ -282,22 +358,23 @@ fun HistoryScreen(
         deleteCandidate?.let { session ->
             AlertDialog(
                 onDismissRequest = { deleteCandidate = null },
-                containerColor = Color(0xFF1A1C28),
+                containerColor = palette.surface,
                 title = {
                     Text(
                         text = "Delete Trip?",
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = palette.textPrimary
                     )
                 },
                 text = {
                     Text(
                         text = "This ${session.transportMode} trip will be permanently deleted.",
-                        color = Color.White.copy(alpha = 0.75f)
+                        color = palette.textSecondary
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        TripThumbnailCache.evictSession(context, session.id)
                         viewModel.deleteTrip(session.id)
                         deleteCandidate = null
                     }) {
@@ -306,7 +383,7 @@ fun HistoryScreen(
                 },
                 dismissButton = {
                     TextButton(onClick = { deleteCandidate = null }) {
-                        Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                        Text("Cancel", color = palette.textSecondary)
                     }
                 }
             )
@@ -318,6 +395,10 @@ fun HistoryScreen(
 @Composable
 private fun SwipeToDeleteTripItem(
     session: RideSessionEntity,
+    tileBadge: TripTileBadge?,
+    mapStyleUri: String,
+    isLightTheme: Boolean,
+    loadTrackPoints: suspend () -> List<TrackPointEntity>,
     onClick: () -> Unit,
     onOriginCaptured: (Offset) -> Unit,
     onRequestDelete: () -> Unit
@@ -328,7 +409,6 @@ private fun SwipeToDeleteTripItem(
             if (value == SwipeToDismissBoxValue.EndToStart) {
                 onRequestDelete()
             }
-            // Snap back smoothly; deletion only occurs after dialog confirmation.
             false
         }
     )
@@ -341,9 +421,9 @@ private fun SwipeToDeleteTripItem(
         backgroundContent = {
             val bgColor by animateColorAsState(
                 targetValue = if (dismissState.targetValue == SwipeToDismissBoxValue.EndToStart) {
-                    Color(0xFFEF5350).copy(alpha = 0.85f)
+                    Color(0xFFEF5350)
                 } else {
-                    Color(0xFFEF5350).copy(alpha = 0.25f)
+                    Color(0xFFEF5350).copy(alpha = 0.28f)
                 },
                 label = "swipeDeleteBg"
             )
@@ -365,6 +445,10 @@ private fun SwipeToDeleteTripItem(
     ) {
         TripHistoryCard(
             session = session,
+            tileBadge = tileBadge,
+            mapStyleUri = mapStyleUri,
+            isLightTheme = isLightTheme,
+            loadTrackPoints = loadTrackPoints,
             onClick = {
                 itemCoords?.takeIf { it.isAttached }?.let { coords ->
                     onOriginCaptured(coords.boundsInRoot().center)
@@ -375,191 +459,31 @@ private fun SwipeToDeleteTripItem(
     }
 }
 
+/**
+ * Backwards-compatible wrapper rendering the redesigned flat, colourful [TripHistoryTileCard].
+ * All new parameters have safe defaults so existing callers remain source-compatible.
+ */
 @Composable
 fun TripHistoryCard(
     session: RideSessionEntity,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    tileBadge: TripTileBadge? = null,
+    trackPoints: List<TrackPointEntity> = emptyList(),
+    mapStyleUri: String = Style.DARK,
+    isLightTheme: Boolean = false,
+    showRouteThumbnail: Boolean = true,
+    loadTrackPoints: (suspend () -> List<TrackPointEntity>)? = null,
+    thumbnailLoader: (suspend (RideSessionEntity, List<TrackPointEntity>, String, Int, Int) -> Bitmap?)? = null
 ) {
-    val cardBaseColor = Color(0xFF171A26)
-    val cardShape = RoundedCornerShape(18.dp)
-    val (modeIcon, accentColor, bannerRes) = when (session.transportMode) {
-        "Bike" -> Triple(
-            Icons.AutoMirrored.Filled.DirectionsBike,
-            ModeBikeColor,
-            R.drawable.trip_card_bike
-        )
-        "Car" -> Triple(
-            Icons.Default.DirectionsCar,
-            ModeCarColor,
-            R.drawable.trip_card_car
-        )
-        else -> Triple(
-            Icons.AutoMirrored.Filled.DirectionsWalk,
-            ModeWalkColor,
-            R.drawable.trip_card_walk
-        )
-    }
-
-    val bannerAlignment = when (session.transportMode) {
-        "Car" -> BiasAlignment(0f, 0.68f)
-        "Bike" -> BiasAlignment(0f, -0.1f)
-        else -> BiasAlignment(0f, -0.35f)
-    }
-
-    val metaLine = buildString {
-        append(DateFormat.format("MMM dd • hh:mm a", Date(session.startTimeMillis)).toString())
-        if (session.avgSpeedKmH >= 0.5) {
-            if (session.transportMode == "Walk") {
-                append(" • ${TripAnalytics.formatPaceMinPerKm(session.avgSpeedKmH)}")
-            } else {
-                append(" • ${TripAnalytics.formatSpeedValue(session.avgSpeedKmH)} km/h")
-            }
-        }
-    }
-
-    val rightMetaLine = buildString {
-        append(formatDuration(session.durationSeconds))
-        if (session.elevationGainMeters >= 1.0) {
-            append(String.format(Locale.US, " • +%.0fm", session.elevationGainMeters))
-        }
-    }
-
-    val rightTextShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.6f),
-        offset = Offset(0f, 1f),
-        blurRadius = 6f
+    TripHistoryTileCard(
+        session = session,
+        onClick = onClick,
+        tileBadge = tileBadge,
+        trackPoints = trackPoints,
+        mapStyleUri = mapStyleUri,
+        isLightTheme = isLightTheme,
+        showRouteThumbnail = showRouteThumbnail,
+        loadTrackPoints = loadTrackPoints,
+        thumbnailLoader = thumbnailLoader
     )
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(82.dp)
-            .clip(cardShape)
-            .background(cardBaseColor)
-            .clickable { onClick() }
-    ) {
-        // Right-aligned activity banner photo (slightly brighter on the right third)
-        Image(
-            painter = painterResource(id = bannerRes),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = bannerAlignment,
-            alpha = 0.68f,
-            modifier = Modifier
-                .fillMaxWidth(0.76f)
-                .fillMaxHeight()
-                .align(Alignment.CenterEnd)
-        )
-
-        // Seamless multi-stop horizontal fade (eliminates vertical seam while keeping right photo vibrant)
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0.0f to cardBaseColor,
-                        0.26f to cardBaseColor,
-                        0.42f to cardBaseColor.copy(alpha = 0.84f),
-                        0.64f to cardBaseColor.copy(alpha = 0.42f),
-                        0.85f to cardBaseColor.copy(alpha = 0.24f),
-                        1.0f to cardBaseColor.copy(alpha = 0.30f)
-                    )
-                )
-        )
-
-        // Subtle vertical vignette for crisp white text legibility over bright skies/paths
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color(0xFF0C0E16).copy(alpha = 0.30f)
-                        )
-                    )
-                )
-        )
-
-        // Foreground trip info
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = modeIcon,
-                        contentDescription = session.transportMode,
-                        tint = accentColor,
-                        modifier = Modifier.size(19.dp)
-                    )
-                    Text(
-                        text = session.title?.takeIf { it.isNotBlank() } ?: "${session.transportMode} Trip",
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = metaLine,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = String.format(Locale.US, "%.2f km", session.distanceMeters / 1000.0),
-                    style = TextStyle(
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        shadow = rightTextShadow
-                    ),
-                    maxLines = 1
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = rightMetaLine,
-                    style = TextStyle(
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.84f),
-                        shadow = rightTextShadow
-                    ),
-                    maxLines = 1
-                )
-            }
-        }
-
-        // Crisp hairline border drawn over the blended photo
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .border(width = 1.dp, color = Color.White.copy(alpha = 0.08f), shape = cardShape)
-        )
-    }
 }

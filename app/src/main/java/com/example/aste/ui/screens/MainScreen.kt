@@ -251,7 +251,10 @@ fun MainScreen(
                                 viewModel = viewModel,
                                 onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
                                 onTripOriginChanged = updateAnalyticsOrigin,
-                                onStartTripClick = { selectedItemName = BottomNavItem.HOME.name }
+                                onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
+                                isLightTheme = isHomeLightMap,
+                                mapStyleUri = homeMapStyleUri,
+                                onViewAllAchievements = { selectedItemName = BottomNavItem.PROFILE.name }
                             )
                             BottomNavItem.PROFILE -> ProfileScreen(
                                 viewModel = viewModel,
