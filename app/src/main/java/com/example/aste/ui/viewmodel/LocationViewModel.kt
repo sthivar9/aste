@@ -49,12 +49,144 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     /** Live tracking state (location, speed, altitude, GPS/network flags, recording). */
     val uiState: StateFlow<TrackingUiState> = LocationRepository.uiState
 
+    /** Low-frequency settings slice so MainScreen never recomposes on 1s timer or GPS ticks. */
+    data class TrackingSettingsState(
+        val isTracking: Boolean = false,
+        val isPulsingPuckEnabled: Boolean = true,
+        val powerMode: GpsPowerMode = GpsPowerMode.HIGH_ACCURACY
+    )
+
+    val trackingSettingsState: StateFlow<TrackingSettingsState> = LocationRepository.uiState
+        .map { TrackingSettingsState(it.isTracking, it.isPulsingPuckEnabled, it.powerMode) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                TrackingSettingsState(it.isTracking, it.isPulsingPuckEnabled, it.powerMode)
+            }
+        )
+
+    /** Recording status slice (changes only on start/stop/pause/resume/mode switch). */
+    data class RecordingStatusState(
+        val isRecordingSession: Boolean = false,
+        val isPaused: Boolean = false,
+        val recordingTransportMode: String = "Walk"
+    )
+
+    val recordingStatusState: StateFlow<RecordingStatusState> = LocationRepository.uiState
+        .map { RecordingStatusState(it.isRecordingSession, it.isPaused, it.recordingTransportMode) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                RecordingStatusState(it.isRecordingSession, it.isPaused, it.recordingTransportMode)
+            }
+        )
+
+    /** GPS pill slice (changes only when availability or rounded accuracy meters changes). */
+    data class GpsBadgeState(
+        val isGpsAvailable: Boolean = true,
+        val gpsAccuracyMeters: Float? = null
+    )
+
+    val gpsBadgeState: StateFlow<GpsBadgeState> = LocationRepository.uiState
+        .map { GpsBadgeState(it.isGpsAvailable, it.gpsAccuracyMeters?.toInt()?.toFloat()) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                GpsBadgeState(it.isGpsAvailable, it.gpsAccuracyMeters?.toInt()?.toFloat())
+            }
+        )
+
+    /** Isolated high-frequency primitive flows for standalone metric composables (zero map recomposition). */
+    val recordingDurationSeconds: StateFlow<Long> = LocationRepository.uiState
+        .map { it.recordingDurationSeconds }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.recordingDurationSeconds
+        )
+
+    val recordingDistanceMeters: StateFlow<Double> = LocationRepository.uiState
+        .map { it.recordingDistanceMeters }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.recordingDistanceMeters
+        )
+
+    val liveSpeedKmH: StateFlow<Int?> = LocationRepository.uiState
+        .map { it.speedKmH }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.speedKmH
+        )
+
+    val liveAltitudeIntMeters: StateFlow<Int?> = LocationRepository.uiState
+        .map { alt -> alt.altitudeMeters?.takeIf { it != 0.0 }?.toInt() }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.altitudeMeters?.takeIf { it != 0.0 }?.toInt()
+        )
+
+    /** Isolated map-only slice so timer, speed, distance, and altitude never recompose MapboxMap. */
+    data class HomeMapState(
+        val currentLocation: android.location.Location? = null,
+        val liveRoutePoints: List<Pair<Double, Double>> = emptyList(),
+        val isRecordingSession: Boolean = false,
+        val isTracking: Boolean = false,
+        val isPulsingPuckEnabled: Boolean = true,
+        val isGpsAvailable: Boolean = true,
+        val powerMode: GpsPowerMode = GpsPowerMode.HIGH_ACCURACY,
+        val isNetworkAvailable: Boolean = true
+    )
+
+    val homeMapState: StateFlow<HomeMapState> = LocationRepository.uiState
+        .map {
+            HomeMapState(
+                currentLocation = it.currentLocation,
+                liveRoutePoints = it.liveRoutePoints,
+                isRecordingSession = it.isRecordingSession,
+                isTracking = it.isTracking,
+                isPulsingPuckEnabled = it.isPulsingPuckEnabled,
+                isGpsAvailable = it.isGpsAvailable,
+                powerMode = it.powerMode,
+                isNetworkAvailable = it.isNetworkAvailable
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LocationRepository.uiState.value.let {
+                HomeMapState(
+                    currentLocation = it.currentLocation,
+                    liveRoutePoints = it.liveRoutePoints,
+                    isRecordingSession = it.isRecordingSession,
+                    isTracking = it.isTracking,
+                    isPulsingPuckEnabled = it.isPulsingPuckEnabled,
+                    isGpsAvailable = it.isGpsAvailable,
+                    powerMode = it.powerMode,
+                    isNetworkAvailable = it.isNetworkAvailable
+                )
+            }
+        )
+
     /** Completed saved trips — excludes the empty in-progress stub row while recording. */
     val sessions: StateFlow<List<RideSessionEntity>> = combine(
         LocationRepository.sessions,
-        LocationRepository.uiState
-    ) { allSessions, state ->
-        val activeId = state.activeSessionId
+        LocationRepository.uiState.map { it.activeSessionId }.distinctUntilChanged()
+    ) { allSessions, activeId ->
         if (activeId != null) {
             allSessions.filterNot { it.id == activeId }
         } else {
@@ -344,11 +476,26 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         LocationRepository.resumeRecording()
     }
 
-    fun stopRecordingAndSave(onSaved: (Long) -> Unit = {}) {
-        LocationRepository.stopRecordingAndSave(getApplication()) { savedId ->
-            stopTrackingService()
-            onSaved(savedId)
+    fun beginSavingTrip() {
+        if (_tripSavedState.value is TripSavedUiState.Hidden) {
+            _tripSavedState.value = TripSavedUiState.Loading(sessionId = -1L)
         }
+    }
+
+    fun stopRecordingAndSave(onSaved: (Long) -> Unit = {}) {
+        LocationRepository.stopRecordingAndSave(
+            context = getApplication(),
+            onSaved = { savedId ->
+                stopTrackingService()
+                onSaved(savedId)
+            },
+            onFailed = {
+                stopTrackingService()
+                if ((_tripSavedState.value as? TripSavedUiState.Loading)?.sessionId == -1L) {
+                    _tripSavedState.value = TripSavedUiState.Hidden
+                }
+            }
+        )
     }
 
     suspend fun getSessionDetails(sessionId: Long): Pair<RideSessionEntity?, List<TrackPointEntity>> {

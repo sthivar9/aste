@@ -3,6 +3,7 @@ package com.example.aste.ui.screens.home.components
 import android.graphics.Bitmap
 import android.graphics.PointF
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.ui.theme.AstePalette
+import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.GeoJsonRouteParser
 import com.mapbox.maps.EdgeInsets
@@ -73,6 +75,20 @@ fun TripSavedHeroMap(
     val density = LocalDensity.current.density
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var snapshotBitmap by remember(routeGeoJson, trackPoints, mapStyleUri) { mutableStateOf<Bitmap?>(null) }
+    var countUpStarted by remember(routeGeoJson, distanceMeters) { mutableStateOf(false) }
+
+    LaunchedEffect(routeGeoJson, distanceMeters) {
+        countUpStarted = true
+    }
+
+    val countUpFraction by animateFloatAsState(
+        targetValue = if (countUpStarted || distanceMeters <= 0.0) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = MotionTokens.DurationCountUp,
+            easing = MotionTokens.EaseOutCubic
+        ),
+        label = "heroDistanceCountUp"
+    )
 
     LaunchedEffect(routeGeoJson, trackPoints, mapStyleUri, boxSize.width, boxSize.height) {
         if (boxSize.width < 64 || boxSize.height < 64) return@LaunchedEffect
@@ -105,9 +121,8 @@ fun TripSavedHeroMap(
         }
     }
 
-    val heroDistance = remember(distanceMeters) {
-        TripSavedRouteRenderer.formatHeroDistance(distanceMeters)
-    }
+    val displayedDistanceMeters = if (distanceMeters > 0.0) distanceMeters * countUpFraction else 0.0
+    val heroDistance = TripSavedRouteRenderer.formatHeroDistance(displayedDistanceMeters)
     val completedPillColor = remember(transportMode, palette.modeAccent) {
         if (transportMode == "Bike") Color(0xFFFF6D2C) else palette.modeAccent
     }

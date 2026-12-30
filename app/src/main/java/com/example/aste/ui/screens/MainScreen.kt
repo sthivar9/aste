@@ -2,31 +2,22 @@ package com.example.aste.ui.screens
 
 import android.app.Activity
 import android.widget.Toast
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.example.aste.ui.theme.MotionTokens
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.BatterySaver
@@ -37,6 +28,7 @@ import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,8 +36,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -82,7 +76,7 @@ fun MainScreen(
     viewModel: LocationViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val trackingSettings by viewModel.trackingSettingsState.collectAsStateWithLifecycle()
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
@@ -126,11 +120,40 @@ fun MainScreen(
         analyticsTransformOrigin = TransformOrigin(originX, originY)
     }
 
+    val saveableStateHolder = rememberSaveableStateHolder()
+    var activeTabName by rememberSaveable { mutableStateOf(selectedItem.name) }
+    var outgoingTabName by remember { mutableStateOf<String?>(null) }
+    var transitionDirection by remember { mutableIntStateOf(1) }
+    val transitionProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(selectedItem) {
+        val current = BottomNavItem.entries.firstOrNull { it.name == activeTabName } ?: BottomNavItem.HOME
+        if (selectedItem != current) {
+            outgoingTabName = current.name
+            transitionDirection = if (selectedItem.ordinal > current.ordinal) 1 else -1
+            activeTabName = selectedItem.name
+            transitionProgress.snapTo(0f)
+            transitionProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+            )
+            outgoingTabName = null
+        }
+    }
+
+    val activeTab = remember(activeTabName) {
+        BottomNavItem.entries.firstOrNull { it.name == activeTabName } ?: BottomNavItem.HOME
+    }
+    val outgoingTab = remember(outgoingTabName) {
+        outgoingTabName?.let { name -> BottomNavItem.entries.firstOrNull { it.name == name } }
+    }
+    val mainBgColor = Color(0xFF0D1117)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { rootSize = it.size }
-            .background(Color(0xFF0F111A))
+            .background(mainBgColor)
     ) {
         val tripSavedState by viewModel.tripSavedState.collectAsStateWithLifecycle()
         var savedTripSessionId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -144,126 +167,143 @@ fun MainScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0F111A))
+                .background(mainBgColor)
         ) {
+            val isHomeActive = activeTab == BottomNavItem.HOME
+            val isHomeOutgoing = outgoingTab == BottomNavItem.HOME
+            val showHomeLayer = isHomeActive || isHomeOutgoing
+            val isOverlayToOverlay = activeTab != BottomNavItem.HOME &&
+                outgoingTab != null &&
+                outgoingTab != BottomNavItem.HOME
+
             // Keep HomeScreen continuously mounted beneath Trips/Profile so the Mapbox
-            // TextureView is never destroyed/recreated (eliminates white flash & keeps camera state).
-            HomeScreen(
-                hazeState = hazeState,
-                viewModel = viewModel,
-                transportModeIndex = selectedTransportMode,
-                isActive = selectedItem == BottomNavItem.HOME && !isShowingAnalytics && savedTripSessionId == null,
-                onSelectTransportMode = { index ->
-                    selectedTransportMode = index
-                },
-                onOpenPowerSettings = { isTrackingSettingsOpen = true },
-                onMapLightModeChanged = { isHomeLightMap = it },
-                onMapStyleChanged = { homeMapStyleUri = it },
-                onTripSaved = { savedId ->
-                    savedTripSessionId = savedId
-                    viewModel.openTripSavedSummary(savedId)
-                }
-            )
-
-            // Remember last non-HOME tab so fading back to HOME keeps the exiting screen visible.
-            var lastOverlayTabName by rememberSaveable { mutableStateOf(BottomNavItem.HISTORY.name) }
-            LaunchedEffect(selectedItem) {
-                if (selectedItem != BottomNavItem.HOME) {
-                    lastOverlayTabName = selectedItem.name
-                }
-            }
-            val displayedOverlayTab = if (selectedItem != BottomNavItem.HOME) {
-                selectedItem
-            } else {
-                BottomNavItem.entries.firstOrNull { it.name == lastOverlayTabName } ?: BottomNavItem.HISTORY
-            }
-
-            // HyperOS-style Crossfade easing: quick responsive launch with long silky settle.
-            val hyperOsEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
-
-            // Keep the opaque dark backdrop at 100% opacity while switching Trips <-> Profile
-            // so the map underneath (especially Light Mode) never bleeds through.
-            AnimatedVisibility(
-                visible = selectedItem != BottomNavItem.HOME,
-                enter = slideInHorizontally(
-                    animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
-                    initialOffsetX = { fullWidth -> fullWidth / 3 }
-                ) + scaleIn(
-                    initialScale = 0.90f,
-                    animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
-                ) + fadeIn(
-                    animationSpec = tween(durationMillis = 360, easing = hyperOsEase)
-                ),
-                exit = slideOutHorizontally(
-                    animationSpec = tween(durationMillis = 380, easing = hyperOsEase),
-                    targetOffsetX = { fullWidth -> fullWidth / 3 }
-                ) + scaleOut(
-                    targetScale = 0.90f,
-                    animationSpec = tween(durationMillis = 380, easing = hyperOsEase)
-                ) + fadeOut(
-                    animationSpec = tween(durationMillis = 320, easing = hyperOsEase)
-                )
+            // TextureView is never destroyed/recreated (zero white flash, preserves camera state).
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (isHomeActive) 0f else -1f)
+                    .graphicsLayer {
+                        if (!showHomeLayer) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
+                        val p = transitionProgress.value
+                        if (outgoingTab == null) {
+                            translationX = 0f
+                            alpha = 1f
+                        } else if (isHomeActive) {
+                            // Returning to Home: Home drifts gently in from the left as overlay slides right
+                            translationX = -(1f - p) * 0.24f * size.width
+                            alpha = 0.65f + 0.35f * p
+                        } else {
+                            // Leaving Home: Home drifts left and subtly dims as overlay slides in from right
+                            translationX = -p * 0.28f * size.width
+                            alpha = 1f - 0.35f * p
+                        }
+                    }
             ) {
+                HomeScreen(
+                    hazeState = hazeState,
+                    viewModel = viewModel,
+                    transportModeIndex = selectedTransportMode,
+                    isActive = selectedItem == BottomNavItem.HOME && !isShowingAnalytics && savedTripSessionId == null,
+                    onSelectTransportMode = { index ->
+                        selectedTransportMode = index
+                    },
+                    onOpenPowerSettings = { isTrackingSettingsOpen = true },
+                    onMapLightModeChanged = { isHomeLightMap = it },
+                    onMapStyleChanged = { homeMapStyleUri = it },
+                    onSavingTripStart = { viewModel.beginSavingTrip() },
+                    onTripSaved = { savedId ->
+                        savedTripSessionId = savedId
+                        viewModel.openTripSavedSummary(savedId)
+                    }
+                )
+            }
+
+            // Opaque backdrop strictly between Home and Trips/Profile during Trips <-> Profile
+            // transitions so Light Mode map never bleeds through.
+            if (isOverlayToOverlay || (activeTab != BottomNavItem.HOME && outgoingTab == null)) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF0F111A))
-                        .hazeSource(state = hazeState)
+                        .zIndex(0.2f)
+                        .background(mainBgColor)
+                )
+            }
+
+            // Render active & outgoing non-HOME tabs with GPU-only directional horizontal slide + subtle fade.
+            // SaveableStateHolder preserves LazyColumn/ScrollState and filter selections across tab switches.
+            val overlayTabsToRender = remember(activeTab, outgoingTab) {
+                buildList {
+                    if (outgoingTab != null && outgoingTab != BottomNavItem.HOME && outgoingTab != activeTab) {
+                        add(outgoingTab)
+                    }
+                    if (activeTab != BottomNavItem.HOME) {
+                        add(activeTab)
+                    }
+                }
+            }
+
+            overlayTabsToRender.forEach { tab ->
+                key(tab.name) {
+                    val isIncoming = tab == activeTab
+                    val layerZ = when {
+                        isIncoming && activeTab != BottomNavItem.HOME -> 1f
+                        !isIncoming && activeTab == BottomNavItem.HOME -> 1f
+                        else -> 0.5f
+                    }
+                    val tabModifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(layerZ)
+                        .graphicsLayer {
+                            val p = transitionProgress.value
+                            val dir = transitionDirection.toFloat()
+                            if (outgoingTab == null) {
+                                translationX = 0f
+                                alpha = 1f
+                            } else if (isIncoming) {
+                                // New screen slides in from right (+32%) when forward, left (-32%) when reverse
+                                translationX = (1f - p) * dir * 0.32f * size.width
+                                alpha = (p * 1.35f).coerceIn(0f, 1f)
+                            } else if (activeTab == BottomNavItem.HOME) {
+                                // Returning to Home: outgoing overlay slides right and fades out cleanly
+                                translationX = p * 0.32f * size.width
+                                alpha = 1f - p
+                            } else {
+                                // Outgoing screen slides out opposite the incoming direction
+                                translationX = -p * dir * 0.28f * size.width
+                                alpha = 1f - 0.35f * p
+                            }
+                        }
+                        .background(mainBgColor)
+                        .let { base -> if (isIncoming) base.hazeSource(state = hazeState) else base }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
                         ) {}
-                ) {
-                    // HyperOS-style Crossfade: outgoing tab recedes (scale down + drift + fade out)
-                    // simultaneously as incoming tab slides/scales in over it.
-                    AnimatedContent(
-                        targetState = displayedOverlayTab,
-                        transitionSpec = {
-                            val forward = targetState.ordinal > initialState.ordinal
-                            val enter = slideInHorizontally(
-                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
-                                initialOffsetX = { fullWidth -> if (forward) fullWidth / 3 else -fullWidth / 3 }
-                            ) + scaleIn(
-                                initialScale = 0.90f,
-                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
-                            ) + fadeIn(
-                                animationSpec = tween(durationMillis = 360, easing = hyperOsEase)
-                            )
 
-                            val exit = slideOutHorizontally(
-                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase),
-                                targetOffsetX = { fullWidth -> if (forward) -fullWidth / 5 else fullWidth / 5 }
-                            ) + scaleOut(
-                                targetScale = 0.88f,
-                                animationSpec = tween(durationMillis = 420, easing = hyperOsEase)
-                            ) + fadeOut(
-                                animationSpec = tween(durationMillis = 340, easing = hyperOsEase)
-                            )
-
-                            (enter togetherWith exit).apply {
-                                targetContentZIndex = 1f
+                    Box(modifier = tabModifier) {
+                        saveableStateHolder.SaveableStateProvider(tab.name) {
+                            when (tab) {
+                                BottomNavItem.HISTORY -> HistoryScreen(
+                                    viewModel = viewModel,
+                                    onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
+                                    onTripOriginChanged = updateAnalyticsOrigin,
+                                    onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
+                                    isLightTheme = isHomeLightMap,
+                                    mapStyleUri = homeMapStyleUri,
+                                    onViewAllAchievements = { selectedItemName = BottomNavItem.PROFILE.name }
+                                )
+                                BottomNavItem.PROFILE -> ProfileScreen(
+                                    viewModel = viewModel,
+                                    onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
+                                    onTripOriginChanged = updateAnalyticsOrigin,
+                                    onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
+                                    onOpenSettings = { isTrackingSettingsOpen = true }
+                                )
+                                BottomNavItem.HOME -> {}
                             }
-                        },
-                        label = "tabHyperOsCrossfade"
-                    ) { tab ->
-                        when (tab) {
-                            BottomNavItem.HISTORY -> HistoryScreen(
-                                viewModel = viewModel,
-                                onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
-                                onTripOriginChanged = updateAnalyticsOrigin,
-                                onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
-                                isLightTheme = isHomeLightMap,
-                                mapStyleUri = homeMapStyleUri,
-                                onViewAllAchievements = { selectedItemName = BottomNavItem.PROFILE.name }
-                            )
-                            BottomNavItem.PROFILE -> ProfileScreen(
-                                viewModel = viewModel,
-                                onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
-                                onTripOriginChanged = updateAnalyticsOrigin,
-                                onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
-                                onOpenSettings = { isTrackingSettingsOpen = true }
-                            )
-                            BottomNavItem.HOME -> {}
                         }
                     }
                 }
@@ -336,44 +376,66 @@ fun MainScreen(
             }
         }
 
-        if (tripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {
-            val context = androidx.compose.ui.platform.LocalContext.current
-            com.example.aste.ui.screens.home.TripSavedScreen(
-                uiState = tripSavedState,
-                isLightTheme = isHomeLightMap,
-                mapStyleUri = homeMapStyleUri,
-                onRetry = { sessionId ->
-                    viewModel.openTripSavedSummary(sessionId)
-                },
-                onSaveMetadata = { sessionId, title, note, effort ->
-                    viewModel.saveTripMetadata(sessionId, title, note, effort)
-                },
-                onSharePng = { title ->
-                    scope.launch {
-                        viewModel.exportSummaryCardPng(
-                            title = title,
-                            isLight = isHomeLightMap,
-                            mapStyleUri = homeMapStyleUri
-                        ).onSuccess { intent -> context.startActivity(intent) }
+        val isShowingTripSaved = tripSavedState !is LocationViewModel.TripSavedUiState.Hidden
+        var lastTripSavedState by remember {
+            mutableStateOf<LocationViewModel.TripSavedUiState>(LocationViewModel.TripSavedUiState.Hidden)
+        }
+        LaunchedEffect(tripSavedState) {
+            if (tripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {
+                lastTripSavedState = tripSavedState
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isShowingTripSaved,
+            enter = slideInVertically(
+                animationSpec = tween(durationMillis = MotionTokens.DurationScreenEnter, easing = MotionTokens.StandardEasing),
+                initialOffsetY = { it / 5 }
+            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = MotionTokens.StandardEasing)),
+            exit = slideOutVertically(
+                animationSpec = tween(durationMillis = MotionTokens.DurationScreenExit, easing = MotionTokens.StandardEasing),
+                targetOffsetY = { it / 5 }
+            ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = MotionTokens.StandardEasing))
+        ) {
+            val renderedTripSavedState = if (isShowingTripSaved) tripSavedState else lastTripSavedState
+            if (renderedTripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {
+                com.example.aste.ui.screens.home.TripSavedScreen(
+                    uiState = renderedTripSavedState,
+                    isLightTheme = isHomeLightMap,
+                    mapStyleUri = homeMapStyleUri,
+                    onRetry = { sessionId ->
+                        viewModel.openTripSavedSummary(sessionId)
+                    },
+                    onSaveMetadata = { sessionId, title, note, effort ->
+                        viewModel.saveTripMetadata(sessionId, title, note, effort)
+                    },
+                    onSharePng = { title ->
+                        scope.launch {
+                            viewModel.exportSummaryCardPng(
+                                title = title,
+                                isLight = isHomeLightMap,
+                                mapStyleUri = homeMapStyleUri
+                            ).onSuccess { intent -> context.startActivity(intent) }
+                        }
+                    },
+                    onShareGpx = {
+                        scope.launch {
+                            viewModel.exportTripGpx()
+                                .onSuccess { intent -> context.startActivity(intent) }
+                        }
+                    },
+                    onViewAnalytics = { id ->
+                        savedTripSessionId = null
+                        viewModel.dismissTripSaved()
+                        analyticsTransformOrigin = TransformOrigin.Center
+                        selectedAnalyticsSessionId = id
+                    },
+                    onDone = {
+                        savedTripSessionId = null
+                        viewModel.dismissTripSaved()
                     }
-                },
-                onShareGpx = {
-                    scope.launch {
-                        viewModel.exportTripGpx()
-                            .onSuccess { intent -> context.startActivity(intent) }
-                    }
-                },
-                onViewAnalytics = { id ->
-                    savedTripSessionId = null
-                    viewModel.dismissTripSaved()
-                    analyticsTransformOrigin = TransformOrigin.Center
-                    selectedAnalyticsSessionId = id
-                },
-                onDone = {
-                    savedTripSessionId = null
-                    viewModel.dismissTripSaved()
-                }
-            )
+                )
+            }
         }
 
         // Floating frosted-glass Tracking & Power menu anchored below top-right button
@@ -410,10 +472,10 @@ fun MainScreen(
             // Background GPS toggle row
             GlassMenuToggleRow(
                 icon = Icons.Default.GpsFixed,
-                iconTint = if (uiState.isTracking) accentGreen else powerPalette.contentPrimary,
+                iconTint = if (trackingSettings.isTracking) accentGreen else powerPalette.contentPrimary,
                 title = "Background GPS",
-                subtitle = if (uiState.isTracking) "Active" else "Auto on record",
-                checked = uiState.isTracking,
+                subtitle = if (trackingSettings.isTracking) "Active" else "Auto on record",
+                checked = trackingSettings.isTracking,
                 palette = powerPalette,
                 switchColors = switchColors,
                 onCheckedChange = { isChecked ->
@@ -427,7 +489,7 @@ fun MainScreen(
                 iconTint = powerPalette.contentPrimary,
                 title = "Puck Pulse",
                 subtitle = "Position aura",
-                checked = uiState.isPulsingPuckEnabled,
+                checked = trackingSettings.isPulsingPuckEnabled,
                 palette = powerPalette,
                 switchColors = switchColors,
                 onCheckedChange = { isChecked ->
@@ -452,7 +514,7 @@ fun MainScreen(
                 Triple(GpsPowerMode.BATTERY_SAVER, "Battery Saver • 30s", Icons.Default.BatterySaver)
             )
             powerItems.forEach { (mode, label, icon) ->
-                val isSelected = uiState.powerMode == mode
+                val isSelected = trackingSettings.powerMode == mode
                 GlassMenuActionRow(
                     icon = icon,
                     label = label,

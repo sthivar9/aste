@@ -1,5 +1,6 @@
 package com.example.aste.ui.screens.home.components
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -25,9 +27,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.components.MapDirectionButton
 import com.example.aste.ui.screens.home.Map3dToggleButton
+import com.example.aste.ui.theme.pressScale
+import com.example.aste.ui.theme.rememberPressInteractionSource
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Unified portrait (vertical [Column]) and compact-landscape (horizontal [Row])
@@ -50,10 +56,18 @@ internal fun HomeMapActionStack(
     onToggle3d: () -> Unit,
     onDirectionClick: () -> Unit,
     onRecenterClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    altitudeIntFlow: StateFlow<Int?>? = null
 ) {
     val content: @Composable () -> Unit = {
-        if (showAltitudeBadge && altitudeMeters != null) {
+        if (altitudeIntFlow != null && showAltitudeBadge) {
+            LiveAltitudeCircleBadge(
+                altitudeFlow = altitudeIntFlow,
+                size = buttonSize,
+                palette = palette,
+                glassModifier = glassModifier
+            )
+        } else if (showAltitudeBadge && altitudeMeters != null) {
             AltitudeCircleBadge(
                 altitudeMeters = altitudeMeters,
                 size = buttonSize,
@@ -113,6 +127,24 @@ internal fun HomeMapActionStack(
 }
 
 @Composable
+internal fun LiveAltitudeCircleBadge(
+    altitudeFlow: StateFlow<Int?>,
+    size: Dp,
+    palette: FloatingChromePalette,
+    glassModifier: Modifier
+) {
+    val altInt by altitudeFlow.collectAsStateWithLifecycle()
+    altInt?.let { alt ->
+        AltitudeCircleBadge(
+            altitudeMeters = alt.toDouble(),
+            size = size,
+            palette = palette,
+            glassModifier = glassModifier
+        )
+    }
+}
+
+@Composable
 internal fun AltitudeCircleBadge(
     altitudeMeters: Double,
     size: Dp,
@@ -160,9 +192,11 @@ internal fun RecenterCircleButton(
     glassModifier: Modifier,
     onClick: () -> Unit
 ) {
+    val interactionSource = rememberPressInteractionSource()
     Box(
         modifier = Modifier
             .size(size)
+            .pressScale(interactionSource)
             .clip(CircleShape)
             .then(glassModifier)
             .background(if (isFollowingUser) palette.activePill else Color.Transparent)
@@ -171,7 +205,11 @@ internal fun RecenterCircleButton(
                 color = palette.border,
                 shape = CircleShape
             )
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         if (!hasLocation) {
@@ -199,14 +237,20 @@ internal fun FloatingCircleIconButton(
     palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
+    val interactionSource = rememberPressInteractionSource()
     // Single flattened glass circle matching GpsStatusPill and ModeChipSelector
     Box(
         modifier = Modifier
             .size(40.dp)
+            .pressScale(interactionSource)
             .clip(CircleShape)
             .then(glassModifier)
             .border(1.dp, palette.border, CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(

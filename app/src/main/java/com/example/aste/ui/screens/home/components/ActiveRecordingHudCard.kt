@@ -1,10 +1,17 @@
 package com.example.aste.ui.screens.home.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,11 +37,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -43,9 +51,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.screens.home.HomeAccentAmber
 import com.example.aste.ui.screens.home.HomeAccentRed
+import com.example.aste.ui.theme.MotionTokens
+import com.example.aste.ui.theme.pressScale
+import com.example.aste.ui.theme.rememberPressInteractionSource
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatDuration
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 @Composable
@@ -57,37 +69,11 @@ internal fun ActiveRecordingHudCard(
     compact: Boolean = false,
     onRequestStop: () -> Unit
 ) {
-    // Scoped collection keeps the 1-second timer tick from recomposing unrelated map controls.
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val speedKmH = state.speedKmH?.toDouble() ?: 0.0
-    val isWalkMode = activeModeName == "Walk"
-    val thirdMetricLabel = if (isWalkMode) "Pace" else "Speed"
-    val thirdMetricValue = if (isWalkMode) {
-        TripAnalytics.formatPaceMinPerKm(speedKmH)
-    } else {
-        "${state.speedKmH ?: 0} km/h"
-    }
-    val altText = if (state.altitudeMeters != null && state.altitudeMeters != 0.0) {
-        "${state.altitudeMeters!!.toInt()} m"
-    } else {
-        "--"
-    }
-
-    val infiniteTransition = rememberInfiniteTransition(label = "recPulse")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 700),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseAlpha"
-    )
-
-    val durationText = formatDuration(state.recordingDurationSeconds, alwaysShowHours = true)
-    val distanceText = String.format(Locale.US, "%.2f km", state.recordingDistanceMeters / 1000.0)
+    // Collect ONLY low-frequency recording status here; high-frequency timer/distance/speed/altitude
+    // live inside tiny standalone leaf composables below so even HUD chrome skips per-second recomposition.
+    val status by viewModel.recordingStatusState.collectAsStateWithLifecycle()
     val onTogglePause = {
-        if (state.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
+        if (status.isPaused) viewModel.resumeRecording() else viewModel.pauseRecording()
     }
 
     if (compact) {
@@ -106,34 +92,30 @@ internal fun ActiveRecordingHudCard(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 RecordingStatusIndicator(
-                    isPaused = state.isPaused,
-                    label = if (state.isPaused) "Paused" else activeModeName,
-                    pulseAlpha = pulseAlpha,
+                    isPaused = status.isPaused,
+                    label = if (status.isPaused) "Paused" else activeModeName,
                     palette = palette,
                     fontSizeSp = 11f
                 )
-                Text(
-                    text = "Alt $altText",
-                    fontSize = 10.sp,
-                    color = palette.contentSecondary,
-                    maxLines = 1
+                LiveRecordingAltitudeText(
+                    altitudeFlow = viewModel.liveAltitudeIntMeters,
+                    palette = palette,
+                    fontSizeSp = 10f
                 )
             }
 
-            RecordingMetricsRow(
-                durationText = durationText,
-                distanceText = distanceText,
-                thirdMetricLabel = thirdMetricLabel,
-                thirdMetricValue = thirdMetricValue,
+            LiveRecordingMetricsRow(
+                durationFlow = viewModel.recordingDurationSeconds,
+                distanceFlow = viewModel.recordingDistanceMeters,
+                speedFlow = viewModel.liveSpeedKmH,
+                isWalkMode = activeModeName == "Walk",
                 palette = palette,
                 modifier = Modifier.weight(1f)
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                HudActionPill(
-                    icon = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                    label = if (state.isPaused) "Resume" else "Pause",
-                    contentDescription = if (state.isPaused) "Resume" else "Pause",
+                PauseResumeActionPill(
+                    isPaused = status.isPaused,
                     background = palette.activePill,
                     contentColor = palette.contentPrimary,
                     compact = true,
@@ -170,24 +152,23 @@ internal fun ActiveRecordingHudCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             RecordingStatusIndicator(
-                isPaused = state.isPaused,
-                label = if (state.isPaused) "Paused • $activeModeName" else "Recording • $activeModeName",
-                pulseAlpha = pulseAlpha,
+                isPaused = status.isPaused,
+                label = if (status.isPaused) "Paused • $activeModeName" else "Recording • $activeModeName",
                 palette = palette,
                 fontSizeSp = 12f
             )
-            Text(
-                text = "Alt $altText",
-                fontSize = 11.sp,
-                color = palette.contentSecondary
+            LiveRecordingAltitudeText(
+                altitudeFlow = viewModel.liveAltitudeIntMeters,
+                palette = palette,
+                fontSizeSp = 11f
             )
         }
 
-        RecordingMetricsRow(
-            durationText = durationText,
-            distanceText = distanceText,
-            thirdMetricLabel = thirdMetricLabel,
-            thirdMetricValue = thirdMetricValue,
+        LiveRecordingMetricsRow(
+            durationFlow = viewModel.recordingDurationSeconds,
+            distanceFlow = viewModel.recordingDistanceMeters,
+            speedFlow = viewModel.liveSpeedKmH,
+            isWalkMode = activeModeName == "Walk",
             palette = palette,
             modifier = Modifier.fillMaxWidth()
         )
@@ -196,10 +177,8 @@ internal fun ActiveRecordingHudCard(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            HudActionPill(
-                icon = if (state.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                label = if (state.isPaused) "Resume" else "Pause",
-                contentDescription = if (state.isPaused) "Resume" else "Pause",
+            PauseResumeActionPill(
+                isPaused = status.isPaused,
                 background = palette.activePill,
                 contentColor = palette.contentPrimary,
                 compact = false,
@@ -221,10 +200,105 @@ internal fun ActiveRecordingHudCard(
 }
 
 @Composable
+private fun LiveRecordingAltitudeText(
+    altitudeFlow: StateFlow<Int?>,
+    palette: FloatingChromePalette,
+    fontSizeSp: Float
+) {
+    val altInt by altitudeFlow.collectAsStateWithLifecycle()
+    val altText = if (altInt != null) "$altInt m" else "--"
+    Text(
+        text = "Alt $altText",
+        fontSize = fontSizeSp.sp,
+        color = palette.contentSecondary,
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun LiveRecordingMetricsRow(
+    durationFlow: StateFlow<Long>,
+    distanceFlow: StateFlow<Double>,
+    speedFlow: StateFlow<Int?>,
+    isWalkMode: Boolean,
+    palette: FloatingChromePalette,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LiveRecordingDurationMetric(
+            durationFlow = durationFlow,
+            palette = palette,
+            modifier = Modifier.weight(1f)
+        )
+        LiveRecordingDistanceMetric(
+            distanceFlow = distanceFlow,
+            palette = palette,
+            modifier = Modifier.weight(1f)
+        )
+        LiveRecordingSpeedMetric(
+            speedFlow = speedFlow,
+            isWalkMode = isWalkMode,
+            palette = palette,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun LiveRecordingDurationMetric(
+    durationFlow: StateFlow<Long>,
+    palette: FloatingChromePalette,
+    modifier: Modifier = Modifier
+) {
+    val seconds by durationFlow.collectAsStateWithLifecycle()
+    HudMetric(
+        label = "Duration",
+        value = formatDuration(seconds, alwaysShowHours = true),
+        palette = palette,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveRecordingDistanceMetric(
+    distanceFlow: StateFlow<Double>,
+    palette: FloatingChromePalette,
+    modifier: Modifier = Modifier
+) {
+    val meters by distanceFlow.collectAsStateWithLifecycle()
+    HudMetric(
+        label = "Distance",
+        value = String.format(Locale.US, "%.2f km", meters / 1000.0),
+        palette = palette,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun LiveRecordingSpeedMetric(
+    speedFlow: StateFlow<Int?>,
+    isWalkMode: Boolean,
+    palette: FloatingChromePalette,
+    modifier: Modifier = Modifier
+) {
+    val speedKmHInt by speedFlow.collectAsStateWithLifecycle()
+    val label = if (isWalkMode) "Pace" else "Speed"
+    val value = if (isWalkMode) {
+        TripAnalytics.formatPaceMinPerKm((speedKmHInt ?: 0).toDouble())
+    } else {
+        "${speedKmHInt ?: 0} km/h"
+    }
+    HudMetric(label = label, value = value, palette = palette, modifier = modifier)
+}
+
+@Composable
 private fun RecordingStatusIndicator(
     isPaused: Boolean,
     label: String,
-    pulseAlpha: Float,
     palette: FloatingChromePalette,
     fontSizeSp: Float
 ) {
@@ -232,13 +306,46 @@ private fun RecordingStatusIndicator(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (fontSizeSp <= 11f) 6.dp else 7.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .alpha(if (isPaused) 1f else pulseAlpha)
-                .clip(CircleShape)
-                .background(if (isPaused) HomeAccentAmber else HomeAccentRed)
-        )
+        if (isPaused) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(HomeAccentAmber)
+            )
+        } else {
+            val infiniteTransition = rememberInfiniteTransition(label = "recBreath")
+            val pulseAlphaState = infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.32f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = MotionTokens.DurationPulseHalfCycle, easing = MotionTokens.StandardEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "recDotAlpha"
+            )
+            val pulseScaleState = infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 1.24f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = MotionTokens.DurationPulseHalfCycle, easing = MotionTokens.StandardEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "recDotScale"
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .graphicsLayer {
+                        val s = pulseScaleState.value
+                        alpha = pulseAlphaState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .clip(CircleShape)
+                    .background(HomeAccentRed)
+            )
+        }
         Text(
             text = label,
             fontSize = fontSizeSp.sp,
@@ -250,22 +357,62 @@ private fun RecordingStatusIndicator(
 }
 
 @Composable
-private fun RecordingMetricsRow(
-    durationText: String,
-    distanceText: String,
-    thirdMetricLabel: String,
-    thirdMetricValue: String,
-    palette: FloatingChromePalette,
+private fun PauseResumeActionPill(
+    isPaused: Boolean,
+    background: Color,
+    contentColor: Color,
+    compact: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
+    val iconSize: Dp = if (compact) 16.dp else 18.dp
+    val spacerWidth: Dp = if (compact) 4.dp else 6.dp
+    val verticalPadding: Dp = if (compact) 9.dp else 10.dp
+    val interactionSource = rememberPressInteractionSource()
+
+    Box(
+        modifier = modifier
+            .pressScale(interactionSource)
+            .clip(RoundedCornerShape(percent = 50))
+            .background(background)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
+            .let { if (compact) it.padding(horizontal = 14.dp, vertical = verticalPadding) else it.padding(vertical = verticalPadding) },
+        contentAlignment = Alignment.Center
     ) {
-        HudMetric(label = "Duration", value = durationText, palette = palette, modifier = Modifier.weight(1f))
-        HudMetric(label = "Distance", value = distanceText, palette = palette, modifier = Modifier.weight(1f))
-        HudMetric(label = thirdMetricLabel, value = thirdMetricValue, palette = palette, modifier = Modifier.weight(1f))
+        AnimatedContent(
+            targetState = isPaused,
+            transitionSpec = {
+                (fadeIn(tween(MotionTokens.DurationDialogEnter)) +
+                    scaleIn(initialScale = 0.86f, animationSpec = tween(MotionTokens.DurationDialogEnter))) togetherWith
+                    (fadeOut(tween(MotionTokens.DurationQuick)) +
+                        scaleOut(targetScale = 0.86f, animationSpec = tween(MotionTokens.DurationQuick)))
+            },
+            label = "pauseResumeSwap"
+        ) { paused ->
+            Row(
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    contentDescription = if (paused) "Resume" else "Pause",
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize)
+                )
+                Spacer(modifier = Modifier.width(spacerWidth))
+                Text(
+                    text = if (paused) "Resume" else "Pause",
+                    fontSize = if (compact) 12.sp else 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = contentColor,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
@@ -283,12 +430,18 @@ private fun HudActionPill(
     val iconSize: Dp = if (compact) 16.dp else 18.dp
     val spacerWidth: Dp = if (compact) 4.dp else 6.dp
     val verticalPadding: Dp = if (compact) 9.dp else 10.dp
+    val interactionSource = rememberPressInteractionSource()
 
     Row(
         modifier = modifier
+            .pressScale(interactionSource)
             .clip(RoundedCornerShape(percent = 50))
             .background(background)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .let { if (compact) it.padding(horizontal = 14.dp, vertical = verticalPadding) else it.padding(vertical = verticalPadding) },
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
@@ -323,9 +476,12 @@ private fun HudMetric(
     ) {
         Text(
             text = value,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.contentPrimary,
+            style = TextStyle(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.contentPrimary,
+                fontFeatureSettings = "tnum"
+            ),
             maxLines = 1
         )
         Text(

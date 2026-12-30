@@ -58,6 +58,8 @@ android {
         compose = true
     }
 
+    // Kotlin 2.0.21 Compose Compiler enables Strong Skipping mode by default.
+
     ksp {
         arg("room.schemaLocation", "$projectDir/schemas")
         arg("room.incremental", "true")
