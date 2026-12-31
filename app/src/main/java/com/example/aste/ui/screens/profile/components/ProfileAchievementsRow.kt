@@ -138,7 +138,19 @@ internal fun ProfileAchievementsRow(
             ) { index, def ->
                 val isUnlocked = def.id in unlockedIds
                 val visual = resolveAchievementBadgeVisual(def)
-                val accent = Color(visual.colorArgb)
+                val colors = ProfilePalette
+                val accent = remember(visual.colorArgb, colors.isLight) {
+                    if (!colors.isLight) Color(visual.colorArgb)
+                    else when (visual.colorArgb) {
+                        0xFF22D3EE.toInt(), 0xFF38BDF8.toInt() -> colors.Cyan
+                        0xFF10B981.toInt(), 0xFF34D399.toInt() -> colors.Green
+                        0xFFFF8A2B.toInt(), 0xFFFB923C.toInt(), 0xFFF59E0B.toInt() -> colors.Orange
+                        0xFFA855F7.toInt(), 0xFFA78BFA.toInt() -> colors.Purple
+                        0xFFFBBF24.toInt(), 0xFFFACC15.toInt() -> colors.Gold
+                        0xFF3B82F6.toInt(), 0xFF60A5FA.toInt() -> colors.Blue
+                        else -> Color(visual.colorArgb)
+                    }
+                }
 
                 // Gentle staggered pop-in for unlocked circles
                 var popped by remember(animateIn, def.id) { mutableStateOf(!isUnlocked && animateIn) }
@@ -191,8 +203,8 @@ internal fun ProfileAchievementsRow(
                                     .background(
                                         Brush.radialGradient(
                                             colors = listOf(
-                                                accent.copy(alpha = 0.28f),
-                                                accent.copy(alpha = 0.08f),
+                                                accent.copy(alpha = if (colors.isLight) 0.20f else 0.28f),
+                                                accent.copy(alpha = 0.06f),
                                                 Color.Transparent
                                             )
                                         ),
@@ -203,7 +215,7 @@ internal fun ProfileAchievementsRow(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
-                                    .background(accent.copy(alpha = 0.14f))
+                                    .background(accent.copy(alpha = if (colors.isLight) 0.10f else 0.14f))
                                     .border(2.dp, accent, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -215,19 +227,19 @@ internal fun ProfileAchievementsRow(
                                 )
                             }
                         } else {
-                            // Dimmed locked slate ring + bottom-right lock badge
+                            // Dimmed locked slate/cool-grey ring + bottom-right lock badge
                             Box(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .background(ProfilePalette.Surface)
-                                    .border(1.5.dp, Color(0xFF28313E), CircleShape),
+                                    .border(1.5.dp, ProfilePalette.LockedRing, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = profileAchievementIcon(visual.iconKey),
                                     contentDescription = null,
-                                    tint = ProfilePalette.TextMuted.copy(alpha = 0.55f),
+                                    tint = ProfilePalette.TextMuted.copy(alpha = if (colors.isLight) 0.85f else 0.55f),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }

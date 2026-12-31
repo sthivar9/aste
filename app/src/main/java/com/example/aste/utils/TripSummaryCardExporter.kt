@@ -262,11 +262,13 @@ object TripSummaryCardExporter {
             String.format(Locale.US, "%dm %02ds", durMins, durSecs)
         }
         val avgLabel = if (session.transportMode == "Walk") "Avg Pace" else "Avg Speed"
-        val avgText = if (session.transportMode == "Walk" && session.avgSpeedKmH > 0.0) {
-            val totalSec = Math.round(3600.0 / session.avgSpeedKmH).coerceAtLeast(0L)
-            String.format(Locale.US, "%d:%02d /km", totalSec / 60L, totalSec % 60L)
-        } else {
-            String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH.coerceAtLeast(0.0))
+        val avgText = when {
+            session.transportMode == "Walk" && session.avgSpeedKmH > 0.0 -> {
+                val totalSec = Math.round(3600.0 / session.avgSpeedKmH).coerceAtLeast(0L)
+                String.format(Locale.US, "%d:%02d min/km", totalSec / 60L, totalSec % 60L)
+            }
+            session.transportMode == "Walk" -> "--:-- min/km"
+            else -> String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH.coerceAtLeast(0.0))
         }
         val maxText = String.format(Locale.US, "%.1f km/h", session.maxSpeedKmH.coerceAtLeast(0.0))
         val climbText = String.format(Locale.US, "%.0f m", session.elevationGainMeters.coerceAtLeast(0.0))

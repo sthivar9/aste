@@ -204,7 +204,7 @@ fun HomeScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0D1117))
+            .background(MaterialTheme.colorScheme.background)
             .onSizeChanged {
                 mapWidthPx = it.width
                 mapHeightPx = it.height
@@ -420,7 +420,9 @@ fun HomeScreen(
                     },
                     onDirectionClick = { cameraController.onDirectionButtonClick(mapState.currentLocation) },
                     onRecenterClick = { permissionsState.onMyPositionClick(mapState.currentLocation) },
-                    modifier = Modifier.align(Alignment.End),
+                    modifier = Modifier
+                        .align(Alignment.End)
+                        .padding(bottom = if (recordingStatus.isRecordingSession && !isCompactHeight) 12.dp else 0.dp),
                     altitudeIntFlow = viewModel.liveAltitudeIntMeters
                 )
 

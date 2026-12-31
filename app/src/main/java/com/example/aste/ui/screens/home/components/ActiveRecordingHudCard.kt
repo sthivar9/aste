@@ -212,7 +212,8 @@ private fun LiveRecordingAltitudeText(
         text = "Alt $altText",
         fontSize = fontSizeSp.sp,
         color = palette.contentSecondary,
-        maxLines = 1
+        maxLines = 1,
+        softWrap = false
     )
 }
 

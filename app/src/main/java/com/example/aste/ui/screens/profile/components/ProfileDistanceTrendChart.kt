@@ -59,16 +59,14 @@ import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val TrendLineBlue = Color(0xFF3B82F6)
 private val TrendLabelsKey = ExtraStore.Key<List<String>>()
 private val TrendPeakIndexKey = ExtraStore.Key<Int>()
 private val TrendHasDataKey = ExtraStore.Key<Boolean>()
 
 /**
- * Frameless Vico-powered Distance Trend chart styled for the `#0D1117` dark theme.
- * Renders a smooth cubic bezier line in vibrant blue with a vertical area gradient,
- * subtle horizontal dashed guideline, single-letter day labels, a floating dark pill
- * marker with a white-bordered purple dot, and smooth animated transitions across filters.
+ * Frameless Vico-powered Distance Trend chart adapting smoothly to both Dark (`#0D1117`)
+ * and Light (`#F6F8FA`) palettes, with cubic bezier line, vertical area gradient, dashed
+ * guidelines, single-letter day labels, floating pill marker, and animated transitions.
  */
 @Composable
 internal fun ProfileDistanceTrendChart(
@@ -77,6 +75,7 @@ internal fun ProfileDistanceTrendChart(
     countUpFraction: Float,
     modifier: Modifier = Modifier
 ) {
+    val colors = ProfilePalette
     val haptics = LocalHapticFeedback.current
     val totalKm = remember(bars) { bars.sumOf { it.distanceMeters } / 1000.0 }
     val hasData = remember(bars) { bars.any { it.distanceMeters > 0.0 } }
@@ -101,21 +100,21 @@ internal fun ProfileDistanceTrendChart(
     }
 
     val animatedTotalKm = totalKm * countUpFraction
-    val lineColor = TrendLineBlue
-    val areaBrush = remember {
+    val lineColor = colors.Blue
+    val areaBrush = remember(colors.Blue, colors.isLight) {
         Brush.verticalGradient(
             colors = listOf(
-                TrendLineBlue.copy(alpha = 0.34f),
-                TrendLineBlue.copy(alpha = 0.10f),
+                colors.Blue.copy(alpha = if (colors.isLight) 0.22f else 0.34f),
+                colors.Blue.copy(alpha = if (colors.isLight) 0.05f else 0.10f),
                 Color.Transparent
             )
         )
     }
 
     val lineSpec = LineCartesianLayer.rememberLine(
-        fill = remember { LineCartesianLayer.LineFill.single(Fill(lineColor)) },
+        fill = remember(lineColor) { LineCartesianLayer.LineFill.single(Fill(lineColor)) },
         stroke = remember { LineCartesianLayer.LineStroke.Continuous(thickness = 2.6.dp) },
-        areaFill = remember { LineCartesianLayer.AreaFill.single(Fill(areaBrush)) },
+        areaFill = remember(areaBrush) { LineCartesianLayer.AreaFill.single(Fill(areaBrush)) },
         interpolator = remember { LineCartesianLayer.Interpolator.cubic(curvature = 0.5f) }
     )
 
@@ -123,9 +122,9 @@ internal fun ProfileDistanceTrendChart(
         CartesianLayerRangeProvider.fixed(minY = 0.0)
     }
 
-    val dashedGuideline = remember {
+    val dashedGuideline = remember(colors.ChartGrid) {
         LineComponent(
-            fill = Fill(Color.White.copy(alpha = 0.12f)),
+            fill = Fill(colors.ChartGrid),
             thickness = 1.dp,
             shape = DashedShape(
                 shape = RectangleShape,
@@ -135,9 +134,9 @@ internal fun ProfileDistanceTrendChart(
         )
     }
 
-    val bottomAxisLine = remember {
+    val bottomAxisLine = remember(colors.ChartGrid) {
         LineComponent(
-            fill = Fill(Color.White.copy(alpha = 0.14f)),
+            fill = Fill(colors.ChartGrid),
             thickness = 1.dp,
             shape = DashedShape(
                 shape = RectangleShape,
@@ -147,13 +146,13 @@ internal fun ProfileDistanceTrendChart(
         )
     }
 
-    val axisLabelComponent = remember {
+    val axisLabelComponent = remember(colors.TextSecondary) {
         TextComponent(
             textStyle = TextStyle(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = ProfilePalette.TextSecondary
+                color = colors.TextSecondary
             ),
             padding = Insets(horizontal = 2.dp, vertical = 4.dp)
         )
@@ -176,29 +175,29 @@ internal fun ProfileDistanceTrendChart(
         }
     }
 
-    val markerLabel = remember {
+    val markerLabel = remember(colors.SurfaceElevated, colors.ChartTooltipBorder, colors.TextPrimary) {
         TextComponent(
             textStyle = TextStyle(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = ProfilePalette.TextPrimary,
+                color = colors.TextPrimary,
                 fontFeatureSettings = "tnum"
             ),
             padding = Insets(horizontal = 9.dp, vertical = 4.dp),
             margins = Insets(bottom = 6.dp),
             background = ShapeComponent(
-                fill = Fill(ProfilePalette.SurfaceElevated),
+                fill = Fill(colors.SurfaceElevated),
                 shape = RoundedCornerShape(999.dp),
-                strokeFill = Fill(ProfilePalette.Purple.copy(alpha = 0.55f)),
+                strokeFill = Fill(colors.ChartTooltipBorder),
                 strokeThickness = 1.dp
             )
         )
     }
 
-    val markerGuideline = remember {
+    val markerGuideline = remember(colors.Purple) {
         LineComponent(
-            fill = Fill(ProfilePalette.Purple.copy(alpha = 0.35f)),
+            fill = Fill(colors.Purple.copy(alpha = 0.35f)),
             thickness = 1.dp,
             shape = DashedShape(
                 shape = RectangleShape,
@@ -226,7 +225,7 @@ internal fun ProfileDistanceTrendChart(
         labelPosition = DefaultCartesianMarker.LabelPosition.Top,
         indicator = {
             ShapeComponent(
-                fill = Fill(ProfilePalette.Purple),
+                fill = Fill(colors.Purple),
                 shape = CircleShape,
                 strokeFill = Fill(Color.White),
                 strokeThickness = 2.dp
@@ -314,7 +313,7 @@ internal fun ProfileDistanceTrendChart(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.0.sp,
-                color = ProfilePalette.TextSecondary
+                color = colors.TextSecondary
             )
             Text(
                 text = String.format(Locale.US, "%.1f km", animatedTotalKm),
@@ -322,7 +321,7 @@ internal fun ProfileDistanceTrendChart(
                     fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = ProfilePalette.Green,
+                    color = colors.Green,
                     fontFeatureSettings = "tnum"
                 )
             )
@@ -339,7 +338,7 @@ internal fun ProfileDistanceTrendChart(
                     text = "No activity yet",
                     fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
-                    color = ProfilePalette.TextMuted
+                    color = colors.TextMuted
                 )
             }
         } else {

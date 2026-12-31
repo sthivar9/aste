@@ -293,7 +293,7 @@ internal fun ProfileAthleteHeader(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 0.6.sp,
-                    color = Color(0xFF60A5FA),
+                    color = ProfilePalette.ProText,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }

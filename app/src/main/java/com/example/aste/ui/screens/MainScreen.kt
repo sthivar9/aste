@@ -1,6 +1,5 @@
 package com.example.aste.ui.screens
 
-import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -60,6 +59,7 @@ import com.example.aste.ui.screens.history.TripAnalyticsScreen
 import com.example.aste.ui.screens.home.HomeScreen
 import com.example.aste.ui.screens.profile.ProfileScreen
 import com.example.aste.ui.theme.AsteTheme
+import com.example.aste.ui.theme.findActivity
 import com.example.aste.ui.viewmodel.LocationViewModel
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
@@ -70,7 +70,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier,
-    viewModel: LocationViewModel = viewModel()
+    viewModel: LocationViewModel = viewModel(),
+    onLightThemeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val trackingSettings by viewModel.trackingSettingsState.collectAsStateWithLifecycle()
@@ -87,17 +88,25 @@ fun MainScreen(
     }
     var isTrackingSettingsOpen by remember { mutableStateOf(false) }
     var selectedTransportMode by rememberSaveable { mutableIntStateOf(0) } // 0: Walk, 1: Bike, 2: Car
-    var isHomeLightMap by remember { mutableStateOf(false) }
-    var homeMapStyleUri by remember { mutableStateOf(com.mapbox.maps.Style.DARK) }
+    var isHomeLightMap by rememberSaveable { mutableStateOf(false) }
+    var homeMapStyleUri by rememberSaveable { mutableStateOf(com.mapbox.maps.Style.DARK) }
 
-    val useLightChrome = selectedAnalyticsSession == null &&
-        selectedItem == BottomNavItem.HOME &&
-        isHomeLightMap
+    LaunchedEffect(isHomeLightMap) {
+        onLightThemeChanged(isHomeLightMap)
+    }
+
+    // Keep floating chrome (bottom navbar, glass menus) & system bars consistent across
+    // Home, Trips, and Profile whenever the active map/app theme is Light Mode.
+    val useLightChrome = selectedAnalyticsSession == null && isHomeLightMap
 
     val view = LocalView.current
-    SideEffect {
-        val window = (view.context as? Activity)?.window ?: return@SideEffect
-        WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars = useLightChrome
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.isAppearanceLightStatusBars = useLightChrome
+            controller.isAppearanceLightNavigationBars = useLightChrome
+        }
     }
 
     val hazeState = remember { HazeState() }
@@ -145,7 +154,7 @@ fun MainScreen(
     val outgoingTab = remember(outgoingTabName) {
         outgoingTabName?.let { name -> BottomNavItem.entries.firstOrNull { it.name == name } }
     }
-    val mainBgColor = Color(0xFF0D1117)
+    val mainBgColor = MaterialTheme.colorScheme.background
 
     Box(
         modifier = modifier
@@ -298,7 +307,8 @@ fun MainScreen(
                                     onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
                                     onTripOriginChanged = updateAnalyticsOrigin,
                                     onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
-                                    onOpenSettings = { isTrackingSettingsOpen = true }
+                                    onOpenSettings = { isTrackingSettingsOpen = true },
+                                    isLightTheme = isHomeLightMap
                                 )
                                 BottomNavItem.HOME -> {}
                             }
@@ -326,9 +336,9 @@ fun MainScreen(
             ) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = Color(0xFF1F2333),
-                    contentColor = Color.White,
-                    actionColor = Color(0xFF00E676),
+                    containerColor = if (isHomeLightMap) MaterialTheme.colorScheme.surface else Color(0xFF1F2333),
+                    contentColor = if (isHomeLightMap) MaterialTheme.colorScheme.onSurface else Color.White,
+                    actionColor = if (isHomeLightMap) Color(0xFF059669) else Color(0xFF00E676),
                     shape = RoundedCornerShape(16.dp)
                 )
             }

@@ -42,12 +42,6 @@ private data class BreakdownModeMeta(
     val accent: Color
 )
 
-private val orderedModes = listOf(
-    BreakdownModeMeta("Bike", "Biking", Icons.AutoMirrored.Filled.DirectionsBike, ProfilePalette.BikeAccent),
-    BreakdownModeMeta("Walk", "Walking", Icons.AutoMirrored.Filled.DirectionsWalk, ProfilePalette.WalkAccent),
-    BreakdownModeMeta("Car", "Driving", Icons.Default.DirectionsCar, ProfilePalette.CarAccent)
-)
-
 /**
  * Frameless 3-column activity breakdown for Biking, Walking, and Driving separated by thin dividers.
  */
@@ -57,6 +51,12 @@ internal fun ProfileActivityBreakdown(
     countUpFraction: Float,
     modifier: Modifier = Modifier
 ) {
+    val colors = ProfilePalette
+    val orderedModes = listOf(
+        BreakdownModeMeta("Bike", "Biking", Icons.AutoMirrored.Filled.DirectionsBike, colors.BikeAccent),
+        BreakdownModeMeta("Walk", "Walking", Icons.AutoMirrored.Filled.DirectionsWalk, colors.WalkAccent),
+        BreakdownModeMeta("Car", "Driving", Icons.Default.DirectionsCar, colors.CarAccent)
+    )
     val byMode = breakdown.associateBy { it.mode }
     val totalDistM = breakdown.sumOf { it.distanceMeters }
 

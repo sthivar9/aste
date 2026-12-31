@@ -403,11 +403,13 @@ private fun TripSavedReadyContent(
 
         // Group 2 (50ms): 2×3 stats grid + PR & achievement milestone cards
         val avgOrPaceLabel = if (session.transportMode == "Walk") "Avg Pace" else "Avg Speed"
-        val avgOrPaceValue = if (session.transportMode == "Walk" && session.avgSpeedKmH > 0.0) {
-            val totalSeconds = Math.round(3600.0 / session.avgSpeedKmH).coerceAtLeast(0L)
-            String.format(Locale.US, "%d:%02d /km", totalSeconds / 60L, totalSeconds % 60L)
-        } else {
-            String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH.coerceAtLeast(0.0))
+        val avgOrPaceValue = when {
+            session.transportMode == "Walk" && session.avgSpeedKmH > 0.0 -> {
+                val totalSeconds = Math.round(3600.0 / session.avgSpeedKmH).coerceAtLeast(0L)
+                String.format(Locale.US, "%d:%02d min/km", totalSeconds / 60L, totalSeconds % 60L)
+            }
+            session.transportMode == "Walk" -> "--:-- min/km"
+            else -> String.format(Locale.US, "%.1f km/h", session.avgSpeedKmH.coerceAtLeast(0.0))
         }
         val durHours = session.durationSeconds / 3600
         val durMins = (session.durationSeconds % 3600) / 60

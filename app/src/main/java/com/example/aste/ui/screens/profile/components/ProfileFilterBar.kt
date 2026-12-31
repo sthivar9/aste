@@ -84,10 +84,10 @@ internal fun ProfileFilterBar(
                     colors = ToggleButtonDefaults.colors(
                         containerColor = ProfilePalette.Surface,
                         contentColor = ProfilePalette.TextSecondary,
-                        checkedContainerColor = ProfilePalette.Blue,
+                        checkedContainerColor = ProfilePalette.BlueActiveTab,
                         checkedContentColor = Color.White
                     ),
-                    border = if (selected) null else BorderStroke(0.8.dp, ProfilePalette.Hairline),
+                    border = if (selected) null else BorderStroke(1.dp, ProfilePalette.Border),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                 ) {
                     Text(
@@ -131,7 +131,7 @@ internal fun ProfileFilterBar(
             ),
             border = BorderStroke(
                 width = 1.dp,
-                color = if (isActiveOnly) ProfilePalette.Cyan.copy(alpha = 0.55f) else ProfilePalette.Hairline
+                color = if (isActiveOnly) ProfilePalette.Cyan.copy(alpha = 0.55f) else ProfilePalette.Border
             ),
             contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp)
         ) {

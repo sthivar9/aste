@@ -52,14 +52,14 @@ fun astePaletteFor(isLight: Boolean, transportMode: String): AstePalette {
     return if (isLight) {
         AstePalette(
             isLight = true,
-            background = Color(0xFFF6F8FB),
+            background = Color(0xFFF6F8FA),
             surface = Color(0xFFFFFFFF),
-            surfaceElevated = Color(0xFFEEF2F7),
+            surfaceElevated = Color(0xFFEEF2F6),
             border = Color(0xFFE2E8F0),
-            hairline = Color(0xFF0F172A).copy(alpha = 0.09f),
+            hairline = Color(0xFFE2E8F0),
             closeButtonBg = Color(0xFFE2E8F0).copy(alpha = 0.85f),
             textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF475569),
+            textSecondary = Color(0xFF64748B),
             modeAccent = accent,
             modeAccentSoft = accent.copy(alpha = 0.12f),
             prGold = Color(0xFFD97706),

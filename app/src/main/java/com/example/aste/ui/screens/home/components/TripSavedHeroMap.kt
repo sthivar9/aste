@@ -119,8 +119,14 @@ fun TripSavedHeroMap(
 
     val displayedDistanceMeters = if (distanceMeters > 0.0) distanceMeters * countUpFraction else 0.0
     val heroDistance = TripSavedRouteRenderer.formatHeroDistance(displayedDistanceMeters)
-    val completedPillColor = remember(transportMode, palette.modeAccent) {
-        if (transportMode == "Bike") Color(0xFFFF6D2C) else palette.modeAccent
+    val completedPillColor = remember(transportMode, palette.modeAccent, palette.isLight) {
+        when {
+            palette.isLight && transportMode == "Bike" -> Color(0xFFEA580C)
+            palette.isLight && transportMode == "Car" -> Color(0xFF2563EB)
+            palette.isLight -> Color(0xFF059669)
+            transportMode == "Bike" -> Color(0xFFFF6D2C)
+            else -> palette.modeAccent
+        }
     }
 
     Box(
