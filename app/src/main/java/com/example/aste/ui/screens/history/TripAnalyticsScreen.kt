@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,6 +82,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
@@ -119,6 +122,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val analyticsMapStyles = listOf(
     Style.DARK,
@@ -140,11 +144,16 @@ fun TripAnalyticsScreen(
     val view = LocalView.current
     val density = LocalDensity.current
     val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
-    val sheetPeekHeight = (screenHeightDp * 0.43f).coerceIn(290.dp, 396.dp)
+    val sheetPeekHeight = (screenHeightDp * 0.42f).coerceIn(290.dp, 396.dp)
     val scope = rememberCoroutineScope()
     val colors = remember(isLightTheme) { analyticsColorsFor(isLightTheme) }
 
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.PartiallyExpanded)
+    // Lock the stats drawer strictly to Expanded <-> PartiallyExpanded (no Hidden anchor or swipe-dismiss).
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.PartiallyExpanded,
+        enabledValues = setOf(SheetValue.PartiallyExpanded, SheetValue.Expanded),
+        confirmValueChange = { target -> target != SheetValue.Hidden }
+    )
     val scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheetState)
 
     var trackPoints by remember(session.id) { mutableStateOf<List<TrackPointEntity>>(emptyList()) }
@@ -154,6 +163,24 @@ fun TripAnalyticsScreen(
         mutableIntStateOf(if (isLightTheme) 2 else 0)
     }
     var isMapExpanded by remember { mutableStateOf(false) }
+
+    // Always restore the drawer to its resting peek state when returning from fullscreen.
+    LaunchedEffect(isMapExpanded) {
+        if (!isMapExpanded) {
+            withFrameNanos { }
+            if (sheetState.currentValue != SheetValue.PartiallyExpanded ||
+                sheetState.targetValue != SheetValue.PartiallyExpanded
+            ) {
+                try {
+                    sheetState.partialExpand()
+                } catch (_: IllegalStateException) {
+                    // Sheet anchors not attached yet; initial value stays PartiallyExpanded.
+                } catch (_: IllegalArgumentException) {
+                    // Defensive guard if target anchor is unavailable during first layout.
+                }
+            }
+        }
+    }
     var fitTrigger by remember { mutableIntStateOf(0) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -793,7 +820,36 @@ fun TripAnalyticsScreen(
                         }
                     }
                 ) {
-                    Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(colors.background)) {
+                        val containerHeightPx = constraints.maxHeight.toFloat()
+                        val peekHeightPx = with(density) { sheetPeekHeight.toPx() }
+                        val headerClearancePx = with(density) { 108.dp.toPx() }
+                        val fadeStartPx = with(density) { 260.dp.toPx() }
+                        val fadeEndPx = with(density) { 160.dp.toPx() }
+
+                        // Distance from bottom of screen to the drawer's live top edge,
+                        // clamped so controls never slip below peek or collide with header.
+                        val visibleSheetHeightPx: () -> Float = {
+                            val rawOffset = runCatching { sheetState.requireOffset() }.getOrNull()
+                            val heightFromBottom = if (rawOffset != null && rawOffset.isFinite()) {
+                                containerHeightPx - rawOffset
+                            } else {
+                                peekHeightPx
+                            }
+                            heightFromBottom.coerceIn(
+                                peekHeightPx,
+                                (containerHeightPx - headerClearancePx).coerceAtLeast(peekHeightPx)
+                            )
+                        }
+                        val controlsAlpha: () -> Float = {
+                            val rawOffset = runCatching { sheetState.requireOffset() }.getOrNull()
+                            if (rawOffset == null || !rawOffset.isFinite()) {
+                                1f
+                            } else {
+                                ((rawOffset - fadeEndPx) / (fadeStartPx - fadeEndPx)).coerceIn(0f, 1f)
+                            }
+                        }
+
                         if (isLoading) {
                             Box(
                                 modifier = Modifier
@@ -853,8 +909,10 @@ fun TripAnalyticsScreen(
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
+                                    .offset { IntOffset(0, -visibleSheetHeightPx().roundToInt()) }
+                                    .graphicsLayer { alpha = controlsAlpha() }
                                     .padding(horizontal = 12.dp)
-                                    .padding(bottom = sheetPeekHeight + 12.dp)
+                                    .padding(bottom = 12.dp)
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -896,7 +954,9 @@ fun TripAnalyticsScreen(
                                     tint = colors.green,
                                     modifier = Modifier
                                         .align(Alignment.BottomStart)
-                                        .padding(start = 16.dp, bottom = sheetPeekHeight + 16.dp)
+                                        .offset { IntOffset(0, -visibleSheetHeightPx().roundToInt()) }
+                                        .graphicsLayer { alpha = controlsAlpha() }
+                                        .padding(start = 16.dp, bottom = 16.dp)
                                 )
                             }
 
@@ -913,9 +973,11 @@ fun TripAnalyticsScreen(
                                 onToggleFullscreen = { isMapExpanded = true },
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
+                                    .offset { IntOffset(0, -visibleSheetHeightPx().roundToInt()) }
+                                    .graphicsLayer { alpha = controlsAlpha() }
                                     .padding(
                                         end = 16.dp,
-                                        bottom = if (replay.isReplayActive) sheetPeekHeight + 124.dp else sheetPeekHeight + 16.dp
+                                        bottom = if (replay.isReplayActive) 124.dp else 16.dp
                                     )
                             )
                         }
