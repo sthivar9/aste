@@ -65,12 +65,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -103,7 +105,6 @@ import com.example.aste.ui.screens.history.components.TypoStatCell
 import com.example.aste.ui.screens.history.components.analyticsColorsFor
 import com.example.aste.ui.screens.history.components.shareTripGpx
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
-import com.example.aste.ui.theme.StaggeredSlideReveal
 import com.example.aste.ui.theme.findActivity
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.GpxExporter
@@ -111,6 +112,9 @@ import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatCompactDuration
 import com.mapbox.maps.Style
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
@@ -158,16 +162,43 @@ fun TripAnalyticsScreen(
 
     val replay = remember(session.id) { TripReplayController() }
 
-    val animFraction = remember(session.id) { Animatable(0f) }
+    var hasPlayedEntrance by rememberSaveable(session.id) { mutableStateOf(false) }
+    val animFraction = remember(session.id) { Animatable(if (hasPlayedEntrance) 1f else 0f) }
+    val headerEntrance = remember(session.id) { Animatable(if (hasPlayedEntrance) 1f else 0f) }
+    val statsEntrance = remember(session.id) { Animatable(if (hasPlayedEntrance) 1f else 0f) }
+    val distEntrance = remember(session.id) { Animatable(if (hasPlayedEntrance) 1f else 0f) }
     val countUpSpec = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
-    var revealed by remember(session.id) { mutableStateOf(false) }
+    val entranceSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     LaunchedEffect(session.id) {
-        revealed = true
-        animFraction.snapTo(0f)
-        animFraction.animateTo(
-            targetValue = 1f,
-            animationSpec = countUpSpec
-        )
+        if (hasPlayedEntrance) {
+            animFraction.snapTo(1f)
+            headerEntrance.snapTo(1f)
+            statsEntrance.snapTo(1f)
+            distEntrance.snapTo(1f)
+            return@LaunchedEffect
+        }
+        try {
+            coroutineScope {
+                launch { animFraction.animateTo(targetValue = 1f, animationSpec = countUpSpec) }
+                launch { headerEntrance.animateTo(targetValue = 1f, animationSpec = entranceSpec) }
+                launch {
+                    delay(50L)
+                    statsEntrance.animateTo(targetValue = 1f, animationSpec = entranceSpec)
+                }
+                launch {
+                    delay(100L)
+                    distEntrance.animateTo(targetValue = 1f, animationSpec = entranceSpec)
+                }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                animFraction.snapTo(1f)
+                headerEntrance.snapTo(1f)
+                statsEntrance.snapTo(1f)
+                distEntrance.snapTo(1f)
+                hasPlayedEntrance = true
+            }
+        }
     }
 
     var activeSession by remember(session.id) { mutableStateOf(session) }
@@ -304,7 +335,7 @@ fun TripAnalyticsScreen(
             else -> (sheetPeekHeight + 48.dp).toPx().toDouble()
         }
     }
-    val anim = animFraction.value
+    val anim = if (hasPlayedEntrance) 1f else animFraction.value
 
     BackHandler {
         when {
@@ -492,181 +523,190 @@ fun TripAnalyticsScreen(
                             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 44.dp),
                             verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            item {
-                                StaggeredSlideReveal(visible = revealed, delayMillis = 0) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = tripTitle,
-                                                fontFamily = PlusJakartaSansFontFamily,
-                                                fontSize = 21.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = (-0.4).sp,
-                                                color = colors.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val effortLabel = when (activeSession.effortLevel) {
-                                                1 -> "Easy"
-                                                2 -> "Light"
-                                                3 -> "Steady"
-                                                4 -> "Hard"
-                                                5 -> "Max"
-                                                else -> null
-                                            }
-                                            if (effortLabel != null || !activeSession.note.isNullOrBlank()) {
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    if (effortLabel != null) {
-                                                        val modeAccent = colors.modeAccent(activeSession.transportMode)
-                                                        Surface(
-                                                            shape = RoundedCornerShape(999.dp),
-                                                            color = modeAccent.copy(alpha = 0.12f),
-                                                            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.32f))
-                                                        ) {
-                                                            Text(
-                                                                text = "$effortLabel effort",
-                                                                fontFamily = PlusJakartaSansFontFamily,
-                                                                fontSize = 11.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = modeAccent,
-                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    activeSession.note?.takeIf { it.isNotBlank() }?.let { note ->
+                            item(key = "header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .hoistedEntrance(
+                                            progress = { headerEntrance.value },
+                                            alreadyShown = hasPlayedEntrance
+                                        ),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = tripTitle,
+                                            fontFamily = PlusJakartaSansFontFamily,
+                                            fontSize = 21.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.4).sp,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val effortLabel = when (activeSession.effortLevel) {
+                                            1 -> "Easy"
+                                            2 -> "Light"
+                                            3 -> "Steady"
+                                            4 -> "Hard"
+                                            5 -> "Max"
+                                            else -> null
+                                        }
+                                        if (effortLabel != null || !activeSession.note.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (effortLabel != null) {
+                                                    val modeAccent = colors.modeAccent(activeSession.transportMode)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = modeAccent.copy(alpha = 0.12f),
+                                                        border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.32f))
+                                                    ) {
                                                         Text(
-                                                            text = note,
+                                                            text = "$effortLabel effort",
                                                             fontFamily = PlusJakartaSansFontFamily,
-                                                            fontSize = 12.sp,
-                                                            color = colors.textSecondary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = modeAccent,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                                         )
                                                     }
                                                 }
+                                                activeSession.note?.takeIf { it.isNotBlank() }?.let { note ->
+                                                    Text(
+                                                        text = note,
+                                                        fontFamily = PlusJakartaSansFontFamily,
+                                                        fontSize = 12.sp,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
-                                        Row(verticalAlignment = Alignment.Bottom) {
-                                            Text(
-                                                text = String.format(Locale.US, "%.2f", (activeSession.distanceMeters / 1000.0) * anim),
-                                                style = TextStyle(
-                                                    fontFamily = PlusJakartaSansFontFamily,
-                                                    fontSize = 31.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = colors.modeAccent(activeSession.transportMode),
-                                                    letterSpacing = (-0.6).sp,
-                                                    fontFeatureSettings = "tnum"
-                                                )
-                                            )
-                                            Spacer(modifier = Modifier.width(3.dp))
-                                            Text(
-                                                text = "km",
+                                    }
+                                    Row(verticalAlignment = Alignment.Bottom) {
+                                        Text(
+                                            text = String.format(Locale.US, "%.2f", (activeSession.distanceMeters / 1000.0) * anim),
+                                            style = TextStyle(
                                                 fontFamily = PlusJakartaSansFontFamily,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.textSecondary,
-                                                modifier = Modifier.padding(bottom = 5.dp)
+                                                fontSize = 31.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = colors.modeAccent(activeSession.transportMode),
+                                                letterSpacing = (-0.6).sp,
+                                                fontFeatureSettings = "tnum"
                                             )
-                                        }
+                                        )
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(
+                                            text = "km",
+                                            fontFamily = PlusJakartaSansFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.textSecondary,
+                                            modifier = Modifier.padding(bottom = 5.dp)
+                                        )
                                     }
                                 }
                             }
 
-                            item {
+                            item(key = "speedBar") {
                                 ThinGradientSpeedBar(
                                     speedRange = speedRange,
                                     displayMaxSpeedKmH = unifiedMaxSpeedKmH
                                 )
                             }
 
-                            item {
-                                StaggeredSlideReveal(visible = revealed, delayMillis = 60) {
-                                    val excludeStops = movingStats.movingAvgSpeedKmH > 0.0 && movingStats.stoppedSeconds >= 5L
-                                    val displayAvgSpd = if (excludeStops) movingStats.movingAvgSpeedKmH else activeSession.avgSpeedKmH
-                                    val avgLabel = if (excludeStops) "Avg Moving" else "Avg Speed"
+                            item(key = "statsGrid") {
+                                val excludeStops = movingStats.movingAvgSpeedKmH > 0.0 && movingStats.stoppedSeconds >= 5L
+                                val displayAvgSpd = if (excludeStops) movingStats.movingAvgSpeedKmH else activeSession.avgSpeedKmH
+                                val avgLabel = if (excludeStops) "Avg Moving" else "Avg Speed"
 
-                                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .hoistedEntrance(
+                                            progress = { statsEntrance.value },
+                                            alreadyShown = hasPlayedEntrance
+                                        ),
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        TypoStatCell(
+                                            label = "Moving Time",
+                                            value = formatCompactDuration((movingStats.movingSeconds * anim).toLong()),
+                                            unit = "",
+                                            icon = Icons.Outlined.Timer,
+                                            accent = colors.cyan,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TypoStatCell(
+                                            label = "Total Time",
+                                            value = formatCompactDuration((activeSession.durationSeconds * anim).toLong()),
+                                            unit = "",
+                                            icon = Icons.Outlined.Schedule,
+                                            accent = colors.blue,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TypoStatCell(
+                                            label = "Stopped",
+                                            value = formatCompactDuration((movingStats.stoppedSeconds * anim).toLong()),
+                                            unit = "",
+                                            icon = Icons.Outlined.PauseCircle,
+                                            accent = colors.textSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth()) {
+                                        TypoStatCell(
+                                            label = avgLabel,
+                                            value = TripAnalytics.formatSpeedValue(displayAvgSpd * anim),
+                                            unit = "km/h",
+                                            icon = Icons.Outlined.Speed,
+                                            accent = colors.green,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TypoStatCell(
+                                            label = "Max Speed",
+                                            value = TripAnalytics.formatSpeedValue(unifiedMaxSpeedKmH * anim),
+                                            unit = "km/h",
+                                            icon = Icons.Outlined.Bolt,
+                                            accent = colors.orange,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (activeSession.transportMode == "Walk") {
+                                            val paceValue = if (displayAvgSpd > 0.0) {
+                                                val totalSec = Math.round(3600.0 / displayAvgSpd).coerceAtLeast(0L)
+                                                String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
+                                            } else "--:--"
                                             TypoStatCell(
-                                                label = "Moving Time",
-                                                value = formatCompactDuration((movingStats.movingSeconds * anim).toLong()),
-                                                unit = "",
-                                                icon = Icons.Outlined.Timer,
-                                                accent = colors.cyan,
+                                                label = "Avg Pace",
+                                                value = paceValue,
+                                                unit = "min/km",
+                                                icon = Icons.Outlined.Terrain,
+                                                accent = colors.purple,
                                                 modifier = Modifier.weight(1f)
                                             )
+                                        } else {
                                             TypoStatCell(
-                                                label = "Total Time",
-                                                value = formatCompactDuration((activeSession.durationSeconds * anim).toLong()),
-                                                unit = "",
-                                                icon = Icons.Outlined.Schedule,
-                                                accent = colors.blue,
+                                                label = "Elev. Gain",
+                                                value = if (hasElevation) String.format(Locale.US, "%.0f", activeSession.elevationGainMeters * anim) else "--",
+                                                unit = if (hasElevation) "m" else "",
+                                                icon = Icons.Outlined.Terrain,
+                                                accent = colors.purple,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            TypoStatCell(
-                                                label = "Stopped",
-                                                value = formatCompactDuration((movingStats.stoppedSeconds * anim).toLong()),
-                                                unit = "",
-                                                icon = Icons.Outlined.PauseCircle,
-                                                accent = colors.textSecondary,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                        Row(modifier = Modifier.fillMaxWidth()) {
-                                            TypoStatCell(
-                                                label = avgLabel,
-                                                value = TripAnalytics.formatSpeedValue(displayAvgSpd * anim),
-                                                unit = "km/h",
-                                                icon = Icons.Outlined.Speed,
-                                                accent = colors.green,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            TypoStatCell(
-                                                label = "Max Speed",
-                                                value = TripAnalytics.formatSpeedValue(unifiedMaxSpeedKmH * anim),
-                                                unit = "km/h",
-                                                icon = Icons.Outlined.Bolt,
-                                                accent = colors.orange,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (activeSession.transportMode == "Walk") {
-                                                val paceValue = if (displayAvgSpd > 0.0) {
-                                                    val totalSec = Math.round(3600.0 / displayAvgSpd).coerceAtLeast(0L)
-                                                    String.format(Locale.US, "%d:%02d", totalSec / 60L, totalSec % 60L)
-                                                } else "--:--"
-                                                TypoStatCell(
-                                                    label = "Avg Pace",
-                                                    value = paceValue,
-                                                    unit = "min/km",
-                                                    icon = Icons.Outlined.Terrain,
-                                                    accent = colors.purple,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            } else {
-                                                TypoStatCell(
-                                                    label = "Elev. Gain",
-                                                    value = if (hasElevation) String.format(Locale.US, "%.0f", activeSession.elevationGainMeters * anim) else "--",
-                                                    unit = if (hasElevation) "m" else "",
-                                                    icon = Icons.Outlined.Terrain,
-                                                    accent = colors.purple,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
                                         }
                                     }
                                 }
                             }
 
                             if (!isLoading && highlights.isNotEmpty()) {
-                                item {
+                                item(key = "highlights") {
                                     HighlightsStrip(
                                         highlights = highlights,
                                         onHighlightClick = { highlight ->
@@ -681,9 +721,9 @@ fun TripAnalyticsScreen(
                                 }
                             }
 
-                            item { HorizontalDivider(color = colors.hairline) }
+                            item(key = "dividerTop") { HorizontalDivider(color = colors.hairline) }
 
-                            item {
+                            item(key = "scrubBanner") {
                                 AnimatedVisibility(visible = replaySample != null || activePoint != null) {
                                     ScrubReadoutBanner(
                                         speedKmH = replaySample?.speedKmH ?: activePoint?.effectiveSpeedKmH ?: 0.0,
@@ -697,8 +737,13 @@ fun TripAnalyticsScreen(
                             }
 
                             if (!isLoading && enrichedPoints.size >= 2) {
-                                item {
-                                    StaggeredSlideReveal(visible = revealed, delayMillis = 120) {
+                                item(key = "speedDistribution") {
+                                    Box(
+                                        modifier = Modifier.hoistedEntrance(
+                                            progress = { distEntrance.value },
+                                            alreadyShown = hasPlayedEntrance
+                                        )
+                                    ) {
                                         SpeedDistributionSection(
                                             distribution = speedDistribution,
                                             speedRange = speedRange,
@@ -709,10 +754,10 @@ fun TripAnalyticsScreen(
                                 if ((activeSession.transportMode == "Car" || activeSession.transportMode == "Bike") &&
                                     analyticsData.accelerationStats.hasData
                                 ) {
-                                    item {
+                                    item(key = "accelDivider") {
                                         HorizontalDivider(color = colors.hairline)
                                     }
-                                    item {
+                                    item(key = "accelStats") {
                                         AccelerationStatsSection(
                                             stats = analyticsData.accelerationStats,
                                             animFraction = anim,
@@ -725,10 +770,10 @@ fun TripAnalyticsScreen(
                                         )
                                     }
                                 }
-                                item { HorizontalDivider(color = colors.hairline) }
+                                item(key = "chartDivider") { HorizontalDivider(color = colors.hairline) }
                             }
 
-                            item {
+                            item(key = "chart") {
                                 CombinedSpeedAltitudeGraph(
                                     points = enrichedPoints,
                                     hasElevation = hasElevation,
@@ -744,7 +789,7 @@ fun TripAnalyticsScreen(
                                 )
                             }
 
-                            item { Spacer(modifier = Modifier.navigationBarsPadding().height(20.dp)) }
+                            item(key = "bottomSpacer") { Spacer(modifier = Modifier.navigationBarsPadding().height(20.dp)) }
                         }
                     }
                 ) {
@@ -1016,5 +1061,20 @@ private fun MapControlCluster(
             contentDescription = if (isMapExpanded) "Exit fullscreen" else "Expand map",
             onClick = onToggleFullscreen
         )
+    }
+}
+
+private fun Modifier.hoistedEntrance(
+    progress: () -> Float,
+    alreadyShown: Boolean,
+    offsetDp: Float = 16f
+): Modifier = graphicsLayer {
+    if (alreadyShown) {
+        alpha = 1f
+        translationY = 0f
+    } else {
+        val p = progress().coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * offsetDp.dp.toPx()
     }
 }
