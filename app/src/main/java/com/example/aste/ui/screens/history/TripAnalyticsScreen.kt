@@ -4,8 +4,6 @@ import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,14 +31,12 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetScaffold
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetScaffoldState
-import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,9 +102,8 @@ fun TripAnalyticsScreen(
     val sheetPeekHeight = (screenHeightDp * 0.42f).coerceIn(290.dp, 390.dp)
     val scope = rememberCoroutineScope()
 
-    val sheetState = rememberStandardBottomSheetState(
-        initialValue = SheetValue.PartiallyExpanded,
-        skipHiddenState = true
+    val sheetState = androidx.compose.material3.rememberBottomSheetState(
+        initialValue = SheetValue.PartiallyExpanded
     )
     val scaffoldState = rememberBottomSheetScaffoldState(bottomSheetState = sheetState)
 
@@ -122,13 +118,14 @@ fun TripAnalyticsScreen(
 
     val replay = remember(session.id) { TripReplayController() }
 
-    // Subtle opening count-up animation fraction (0f -> 1f in 550ms)
+    // Subtle opening count-up animation fraction (zero overshoot via effects spec)
     val animFraction = remember(session.id) { Animatable(0f) }
+    val countUpSpec = androidx.compose.material3.MaterialTheme.motionScheme.slowEffectsSpec<Float>()
     LaunchedEffect(session.id) {
         animFraction.snapTo(0f)
         animFraction.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing)
+            animationSpec = countUpSpec
         )
     }
 
@@ -558,9 +555,11 @@ fun TripAnalyticsScreen(
                                 .background(Color(0xFF141622)),
                             contentAlignment = Alignment.Center
                         ) {
-                            CircularProgressIndicator(
+                            com.example.aste.ui.components.AsteLoadingIndicator(
                                 color = Color.White,
-                                modifier = Modifier.padding(bottom = sheetPeekHeight)
+                                modifier = Modifier
+                                    .padding(bottom = sheetPeekHeight)
+                                    .size(48.dp)
                             )
                         }
                     } else {

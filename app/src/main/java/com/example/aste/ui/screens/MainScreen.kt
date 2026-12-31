@@ -4,15 +4,12 @@ import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import com.example.aste.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -126,6 +123,7 @@ fun MainScreen(
     var transitionDirection by remember { mutableIntStateOf(1) }
     val transitionProgress = remember { Animatable(1f) }
 
+    val tabSlideSpec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     LaunchedEffect(selectedItem) {
         val current = BottomNavItem.entries.firstOrNull { it.name == activeTabName } ?: BottomNavItem.HOME
         if (selectedItem != current) {
@@ -135,7 +133,7 @@ fun MainScreen(
             transitionProgress.snapTo(0f)
             transitionProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = tabSlideSpec
             )
             outgoingTabName = null
         }
@@ -314,8 +312,8 @@ fun MainScreen(
         val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
         AnimatedVisibility(
             visible = !isShowingAnalytics,
-            enter = fadeIn(animationSpec = tween(320)),
-            exit = fadeOut(animationSpec = tween(260)),
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             SnackbarHost(
@@ -339,8 +337,8 @@ fun MainScreen(
         // Floating Liquid Glass Bottom Navigation Bar
         AnimatedVisibility(
             visible = !isShowingAnalytics,
-            enter = fadeIn(animationSpec = tween(320)),
-            exit = fadeOut(animationSpec = tween(260)),
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             AppNavigationBar(
@@ -357,13 +355,13 @@ fun MainScreen(
             enter = scaleIn(
                 initialScale = 0.80f,
                 transformOrigin = analyticsTransformOrigin,
-                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
-            ) + fadeIn(animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)),
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec()
+            ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = scaleOut(
                 targetScale = 0.82f,
                 transformOrigin = analyticsTransformOrigin,
-                animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-            ) + fadeOut(animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec()
+            ) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             val session = selectedAnalyticsSession ?: lastAnalyticsSession
             if (session != null) {
@@ -389,13 +387,13 @@ fun MainScreen(
         AnimatedVisibility(
             visible = isShowingTripSaved,
             enter = slideInVertically(
-                animationSpec = tween(durationMillis = MotionTokens.DurationScreenEnter, easing = MotionTokens.StandardEasing),
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
                 initialOffsetY = { it / 5 }
-            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = MotionTokens.StandardEasing)),
+            ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = slideOutVertically(
-                animationSpec = tween(durationMillis = MotionTokens.DurationScreenExit, easing = MotionTokens.StandardEasing),
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
                 targetOffsetY = { it / 5 }
-            ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = MotionTokens.StandardEasing))
+            ) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             val renderedTripSavedState = if (isShowingTripSaved) tripSavedState else lastTripSavedState
             if (renderedTripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {

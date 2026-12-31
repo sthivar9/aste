@@ -71,9 +71,21 @@ internal fun ReplayControlRow(
             }
 
             Column(modifier = Modifier.weight(1f)) {
+                val sliderState = androidx.compose.runtime.remember {
+                    androidx.compose.material3.SliderState(value = progress)
+                }
+                androidx.compose.runtime.LaunchedEffect(progress) {
+                    if (sliderState.value != progress) {
+                        sliderState.value = progress
+                    }
+                }
                 Slider(
-                    value = progress,
-                    onValueChange = onSeek,
+                    state = sliderState,
+                    onValueChange = { newValue ->
+                        sliderState.value = newValue
+                        onSeek(newValue)
+                    },
+                    onValueChangeFinished = null,
                     modifier = Modifier.height(22.dp),
                     colors = SliderDefaults.colors(
                         thumbColor = Color.White,

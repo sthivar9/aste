@@ -23,19 +23,23 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.ui.components.EmptyTripsLottie
 import com.example.aste.ui.screens.history.components.TripHistoryTileCard
 import com.example.aste.ui.screens.history.components.TripThumbnailCache
 import com.example.aste.ui.screens.history.components.TripsAchievementStrip
@@ -88,6 +95,7 @@ fun HistoryScreen(
     onViewAllAchievements: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val achievements by viewModel.achievements.collectAsStateWithLifecycle()
     val palette = remember(isLightTheme) { astePaletteFor(isLight = isLightTheme, transportMode = "Walk") }
@@ -175,11 +183,9 @@ fun HistoryScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            modifier = Modifier.size(48.dp),
-                            tint = palette.textSecondary.copy(alpha = 0.5f)
+                        EmptyTripsLottie(
+                            modifier = Modifier.size(124.dp),
+                            fallbackTint = palette.textSecondary.copy(alpha = 0.5f)
                         )
                         Text(
                             text = "No Recorded Trips Yet",
@@ -226,46 +232,55 @@ fun HistoryScreen(
                     }
                 }
             } else {
-                // Tightened segmented mode filter bar
-                Surface(
-                    color = palette.surface,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(0.8.dp, palette.hairline),
+                // Material 3 Expressive connected ToggleButton mode filter bar
+                val modeFilters = TripModeFilter.entries
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        TripModeFilter.entries.forEach { filter ->
-                            val selected = filter == modeFilter
-                            val activeBg = when (filter) {
-                                TripModeFilter.ALL -> FilterAllActiveColor
-                                TripModeFilter.WALK -> flatModeColor("Walk")
-                                TripModeFilter.BIKE -> flatModeColor("Bike")
-                                TripModeFilter.CAR -> flatModeColor("Car")
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (selected) activeBg else Color.Transparent)
-                                    .clickable { modeFilterName = filter.name }
-                                    .padding(vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = filter.label,
-                                    fontFamily = PlusJakartaSansFontFamily,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) Color.White else palette.textSecondary
-                                )
-                            }
+                    modeFilters.forEachIndexed { index, filter ->
+                        val selected = filter == modeFilter
+                        val activeBg = when (filter) {
+                            TripModeFilter.ALL -> FilterAllActiveColor
+                            TripModeFilter.WALK -> flatModeColor("Walk")
+                            TripModeFilter.BIKE -> flatModeColor("Bike")
+                            TripModeFilter.CAR -> flatModeColor("Car")
+                        }
+                        val shapes = when (index) {
+                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                            modeFilters.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                        }
+                        ToggleButton(
+                            checked = selected,
+                            onCheckedChange = {
+                                if (!selected) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    modeFilterName = filter.name
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp),
+                            shapes = shapes,
+                            colors = ToggleButtonDefaults.colors(
+                                containerColor = palette.surface,
+                                contentColor = palette.textSecondary,
+                                checkedContainerColor = activeBg,
+                                checkedContentColor = Color.White
+                            ),
+                            border = if (selected) null else BorderStroke(0.8.dp, palette.hairline),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = filter.label,
+                                fontFamily = PlusJakartaSansFontFamily,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -438,14 +453,13 @@ private fun SwipeToDeleteTripItem(
     onRequestDelete: () -> Unit
 ) {
     var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onRequestDelete()
-            }
-            false
+    val dismissState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            onRequestDelete()
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
         }
-    )
+    }
 
     SwipeToDismissBox(
         state = dismissState,
@@ -459,6 +473,7 @@ private fun SwipeToDeleteTripItem(
                 } else {
                     Color(0xFFEF5350).copy(alpha = 0.28f)
                 },
+                animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
                 label = "swipeDeleteBg"
             )
             Box(

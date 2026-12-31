@@ -1,8 +1,6 @@
 package com.example.aste.ui.screens.profile.components
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.AchievementEntity
+import com.example.aste.ui.components.TrophyGlowLottie
 import com.example.aste.ui.screens.home.components.resolveAchievementBadgeVisual
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.AchievementDefinition
@@ -153,10 +152,7 @@ internal fun ProfileAchievementsRow(
                 }
                 val scale by animateFloatAsState(
                     targetValue = if (popped) 1f else 0.72f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
+                    animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "badgePop_${def.id}"
                 )
 
@@ -181,6 +177,13 @@ internal fun ProfileAchievementsRow(
                         contentAlignment = Alignment.Center
                     ) {
                         if (isUnlocked) {
+                            // Subtle Lottie sparkle behind top 3 unlocked badges (keeps 120Hz scroll light)
+                            if (index < 3) {
+                                TrophyGlowLottie(
+                                    play = popped,
+                                    modifier = Modifier.size(72.dp)
+                                )
+                            }
                             // Subtle outer glow ring
                             Box(
                                 modifier = Modifier

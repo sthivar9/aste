@@ -2,7 +2,6 @@ package com.example.aste.ui.screens.home.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,12 +32,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.ui.components.BitChordMenuFrostDark
 import com.example.aste.ui.screens.home.HomeAccentGreen
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.theme.pressScale
 import com.example.aste.ui.theme.rememberPressInteractionSource
@@ -49,14 +50,15 @@ internal fun StopTripConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     BackHandler(enabled = visible, onBack = onDismiss)
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Smoothly fading dark backdrop scrim
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(MotionTokens.DurationDialogEnter)),
-            exit = fadeOut(tween(MotionTokens.DurationDialogExit))
+            enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             Box(
                 modifier = Modifier
@@ -75,12 +77,12 @@ internal fun StopTripConfirmDialog(
             visible = visible,
             enter = scaleIn(
                 initialScale = 0.92f,
-                animationSpec = MotionTokens.snappySpring()
-            ) + fadeIn(tween(MotionTokens.DurationDialogEnter)),
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+            ) + fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = scaleOut(
                 targetScale = 0.95f,
-                animationSpec = tween(MotionTokens.DurationDialogExit)
-            ) + fadeOut(tween(MotionTokens.DurationDialogExit)),
+                animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec()
+            ) + fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(horizontal = 28.dp)
@@ -148,7 +150,10 @@ internal fun StopTripConfirmDialog(
                                 .clickable(
                                     interactionSource = saveInteraction,
                                     indication = LocalIndication.current,
-                                    onClick = onConfirm
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onConfirm()
+                                    }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {

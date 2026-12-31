@@ -1,7 +1,6 @@
 package com.example.aste.ui.screens.profile
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,7 +39,6 @@ import com.example.aste.ui.screens.profile.components.ProfileAchievementsRow
 import com.example.aste.ui.screens.profile.components.ProfileActivityBreakdown
 import com.example.aste.ui.screens.profile.components.ProfileAthleteHeader
 import com.example.aste.ui.screens.profile.components.ProfileDistanceTrendChart
-import com.example.aste.ui.screens.profile.components.ProfileEaseOutCubic
 import com.example.aste.ui.screens.profile.components.ProfileFilterBar
 import com.example.aste.ui.screens.profile.components.ProfilePalette
 import com.example.aste.ui.screens.profile.components.ProfilePersonalStatsGrid
@@ -74,7 +72,7 @@ fun ProfileScreen(
 
     val countUpFraction by animateFloatAsState(
         targetValue = if (hasEntered) 1f else 0f,
-        animationSpec = tween(durationMillis = 760, delayMillis = 100, easing = ProfileEaseOutCubic),
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.slowEffectsSpec(),
         label = "profileCountUp"
     )
 

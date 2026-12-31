@@ -2,7 +2,6 @@ package com.example.aste.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -70,7 +69,7 @@ fun MapDirectionButton(
         } else {
             Color(0xFF181B28).copy(alpha = 0.88f)
         },
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "mapDirectionFallbackBg"
     )
     val animatedActiveFill by animateColorAsState(
@@ -79,7 +78,7 @@ fun MapDirectionButton(
         } else {
             Color.Transparent
         },
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "mapDirectionFillColor"
     )
     val resolvedBgModifier = backgroundModifier ?: Modifier.background(fallbackBgColor)
@@ -127,11 +126,13 @@ fun MapDirectionButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
+        val iconEffects = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val iconSpatial = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec<Float>()
         AnimatedContent(
             targetState = iconState,
             transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180))) togetherWith
-                    (fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)))
+                (fadeIn(iconEffects) + scaleIn(initialScale = 0.85f, animationSpec = iconSpatial)) togetherWith
+                    (fadeOut(iconEffects) + scaleOut(targetScale = 0.85f, animationSpec = iconSpatial))
             },
             label = "mapDirectionIcon"
         ) { currentState ->

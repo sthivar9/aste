@@ -3,7 +3,6 @@ package com.example.aste.ui.screens.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,10 +32,10 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,18 +57,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.RideSessionEntity
+import com.example.aste.ui.components.AsteLoadingIndicator
 import com.example.aste.ui.screens.home.components.AchievementsMedalCarousel
 import com.example.aste.ui.screens.home.components.FirstInModeRosetteCard
 import com.example.aste.ui.screens.home.components.PersonalRecordsRosetteCard
 import com.example.aste.ui.screens.home.components.TripSavedHeroMap
 import com.example.aste.ui.screens.home.components.TripSavedStatsGrid
+import java.util.concurrent.TimeUnit
+import nl.dionsegijn.konfetti.compose.KonfettiView
+import nl.dionsegijn.konfetti.compose.OnParticleSystemUpdateListener
+import nl.dionsegijn.konfetti.core.Party
+import nl.dionsegijn.konfetti.core.PartySystem
+import nl.dionsegijn.konfetti.core.Position
+import nl.dionsegijn.konfetti.core.emitter.Emitter
 import com.example.aste.ui.screens.home.components.transportModeIcon
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.theme.StaggeredSlideReveal
 import com.example.aste.ui.theme.astePaletteFor
 import com.example.aste.ui.theme.pressScale
 import com.example.aste.ui.theme.rememberPressInteractionSource
+import com.example.aste.ui.theme.rememberPressMorphShape
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.SessionQualityValidator
 import com.example.aste.utils.TripSummaryTitleGenerator
@@ -101,7 +108,10 @@ fun TripSavedScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = palette.modeAccent)
+                    AsteLoadingIndicator(
+                        color = palette.modeAccent,
+                        modifier = Modifier.size(48.dp)
+                    )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
                         text = if (uiState.sessionId == -1L) "Saving your trip…" else "Preparing your trip summary…",
@@ -252,13 +262,57 @@ private fun TripSavedReadyContent(
 
     BackHandler { persistAndThen(onDone) }
 
-    LaunchedEffect(session.id) { revealed = true }
+    val shouldCelebrate = remember(
+        session.id,
+        result.personalRecords.hasAnyRecord,
+        result.personalRecords.isFirstInMode,
+        result.newlyUnlockedAchievements.isNotEmpty()
+    ) {
+        result.personalRecords.hasAnyRecord ||
+            result.personalRecords.isFirstInMode ||
+            result.newlyUnlockedAchievements.isNotEmpty()
+    }
+    var hasCelebrated by rememberSaveable(session.id) { mutableStateOf(false) }
+    var showKonfetti by remember(session.id) { mutableStateOf(false) }
+
+    LaunchedEffect(session.id, shouldCelebrate) {
+        revealed = true
+        if (shouldCelebrate && !hasCelebrated) {
+            hasCelebrated = true
+            showKonfetti = true
+        }
+    }
+
+    val celebrationParties = remember {
+        listOf(
+            Party(
+                speed = 8f,
+                maxSpeed = 28f,
+                damping = 0.9f,
+                spread = 110,
+                angle = 90,
+                colors = listOf(
+                    0xFF38BDF8.toInt(), // cyan
+                    0xFFFB923C.toInt(), // orange
+                    0xFFFACC15.toInt(), // gold
+                    0xFFA855F7.toInt()  // purple
+                ),
+                timeToLive = 1700L,
+                emitter = Emitter(duration = 1600, TimeUnit.MILLISECONDS).max(52),
+                position = Position.Relative(0.5, 0.0)
+            )
+        )
+    }
 
     // 100% opaque surface from frame 1 so the Home map, button, and navbar never bleed through
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
@@ -412,7 +466,7 @@ private fun TripSavedReadyContent(
                 Spacer(modifier = Modifier.height(20.dp))
                 val chevronRotationState = animateFloatAsState(
                     targetValue = if (detailsExpanded) 180f else 0f,
-                    animationSpec = tween(durationMillis = MotionTokens.DurationHudEnter, easing = MotionTokens.StandardEasing),
+                    animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
                     label = "detailsChevronRotation"
                 )
                 Surface(
@@ -425,7 +479,7 @@ private fun TripSavedReadyContent(
                 ) {
                     Column(
                         modifier = Modifier
-                            .animateContentSize(animationSpec = MotionTokens.smoothSpring())
+                            .animateContentSize(animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec())
                             .padding(14.dp)
                     ) {
                         Row(
@@ -583,14 +637,19 @@ private fun TripSavedReadyContent(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // Primary Share Action with tactile press scale
+                // Primary Share Action with tactile press scale + shape morph
                 val shareInteraction = rememberPressInteractionSource()
+                val shareShape = rememberPressMorphShape(
+                    interactionSource = shareInteraction,
+                    restCornerRadius = 18.dp,
+                    pressedCornerRadius = 10.dp
+                )
                 Button(
                     onClick = { showShareDialog = true },
                     enabled = !isBusy,
                     interactionSource = shareInteraction,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.modeAccent),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = shareShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -598,10 +657,9 @@ private fun TripSavedReadyContent(
                         .pressScale(shareInteraction)
                 ) {
                     if (isExporting) {
-                        CircularProgressIndicator(
+                        AsteLoadingIndicator(
                             color = palette.background,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
@@ -648,6 +706,21 @@ private fun TripSavedReadyContent(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showKonfetti) {
+        KonfettiView(
+            modifier = Modifier.fillMaxSize(),
+            parties = celebrationParties,
+            updateListener = object : OnParticleSystemUpdateListener {
+                override fun onParticleSystemEnded(system: PartySystem, activeSystems: Int) {
+                    if (activeSystems == 0) {
+                        showKonfetti = false
+                    }
+                }
+            }
+        )
+    }
     }
 
     if (showShareDialog) {

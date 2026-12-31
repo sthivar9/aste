@@ -10,7 +10,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +36,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -53,10 +53,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,9 +76,9 @@ import com.example.aste.ui.screens.home.components.LiquidGlassStatusBadge
 import com.example.aste.ui.screens.home.components.MapLayersFloatingMenu
 import com.example.aste.ui.screens.home.components.ModeChipSelector
 import com.example.aste.ui.screens.home.components.StopTripConfirmDialog
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.pressScale
 import com.example.aste.ui.theme.rememberPressInteractionSource
+import com.example.aste.ui.theme.rememberPressMorphShape
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.LocationSettingsHelper
 import com.mapbox.android.gestures.MoveGestureDetector
@@ -424,16 +426,20 @@ fun HomeScreen(
 
                 // AnimatedContent + SizeTransform(clip = false) smoothly morphs height so the
                 // right-side floating action stack glides upward/downward without jumping.
+                val hudSpatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+                val hudScaleSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+                val hudSizeSpec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntSize>()
+                val hudEffectsSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
                 AnimatedContent(
                     targetState = recordingStatus.isRecordingSession,
                     transitionSpec = {
-                        val enter = fadeIn(tween(MotionTokens.DurationHudEnter)) +
-                            slideInVertically(tween(MotionTokens.DurationHudEnter, easing = MotionTokens.StandardEasing)) { it / 3 } +
-                            scaleIn(initialScale = 0.96f, animationSpec = tween(MotionTokens.DurationHudEnter, easing = MotionTokens.StandardEasing))
-                        val exit = fadeOut(tween(MotionTokens.DurationExit)) +
-                            slideOutVertically(tween(MotionTokens.DurationExit, easing = MotionTokens.StandardEasing)) { it / 4 }
+                        val enter = fadeIn(hudEffectsSpec) +
+                            slideInVertically(hudSpatialSpec) { it / 3 } +
+                            scaleIn(initialScale = 0.96f, animationSpec = hudScaleSpec)
+                        val exit = fadeOut(hudEffectsSpec) +
+                            slideOutVertically(hudSpatialSpec) { it / 4 }
                         (enter togetherWith exit) using SizeTransform(clip = false) { _, _ ->
-                            MotionTokens.smoothSpring()
+                            hudSizeSpec
                         }
                     },
                     contentAlignment = Alignment.Center,
@@ -550,8 +556,13 @@ private fun StartTrackingPill(
     glassModifier: Modifier,
     onClick: () -> Unit
 ) {
-    val startPillShape = RoundedCornerShape(percent = 50)
+    val haptics = LocalHapticFeedback.current
     val interactionSource = rememberPressInteractionSource()
+    val startPillShape = rememberPressMorphShape(
+        interactionSource = interactionSource,
+        restCornerRadius = if (compact) 21.dp else 24.dp,
+        pressedCornerRadius = 12.dp
+    )
     Row(
         modifier = Modifier
             .height(if (compact) 42.dp else 48.dp)
@@ -562,7 +573,10 @@ private fun StartTrackingPill(
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
-                onClick = onClick
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onClick()
+                }
             )
             .padding(horizontal = if (compact) 20.dp else 24.dp),
         verticalAlignment = Alignment.CenterVertically,

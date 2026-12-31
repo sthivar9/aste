@@ -1,18 +1,22 @@
 package com.example.aste.ui.screens.profile.components
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 
 /**
- * Centralized dark charcoal-navy palette tokens and motion curves for the frameless Profile screen.
+ * Centralized dark charcoal-navy palette tokens for the frameless Profile screen.
  */
 internal object ProfilePalette {
     val Background = Color(0xFF0D1117)
@@ -38,8 +42,6 @@ internal object ProfilePalette {
     val CarAccent = Color(0xFF38BDF8)
 }
 
-internal val ProfileEaseOutCubic = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
-
 /**
  * Pure helper computing a simple, deterministic athlete level from trip count and total distance.
  * Level 1 starts at 0 trips and advances every 10 trips or 50 km.
@@ -51,7 +53,9 @@ internal fun computeAthleteLevel(totalTrips: Int, totalDistanceKm: Double): Int 
 }
 
 /**
- * Smoothly fades in and slides up a major Profile section once per screen entry.
+ * Smoothly fades in and slides up a major Profile section once per screen entry using
+ * `MaterialTheme.motionScheme` (`defaultSpatialSpec` + `defaultEffectsSpec`), deferred
+ * strictly into `graphicsLayer` with zero per-frame recomposition.
  */
 @Composable
 internal fun ProfileStaggeredSection(
@@ -60,19 +64,29 @@ internal fun ProfileStaggeredSection(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val progress by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = 420,
-            delayMillis = delayMillis,
-            easing = ProfileEaseOutCubic
-        ),
-        label = "profileSection_$delayMillis"
+    var revealed by remember { mutableStateOf(visible && delayMillis <= 0) }
+    LaunchedEffect(visible, delayMillis) {
+        if (visible) {
+            if (delayMillis > 0) delay(delayMillis.toLong())
+            revealed = true
+        } else {
+            revealed = false
+        }
+    }
+    val offsetState = animateFloatAsState(
+        targetValue = if (revealed) 0f else 18f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "profileSectionOffset_$delayMillis"
+    )
+    val alphaState = animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "profileSectionAlpha_$delayMillis"
     )
     Box(
         modifier = modifier.graphicsLayer {
-            alpha = progress
-            translationY = (1f - progress) * 18.dp.toPx()
+            alpha = alphaState.value.coerceIn(0f, 1f)
+            translationY = offsetState.value.dp.toPx()
         }
     ) {
         content()

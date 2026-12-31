@@ -1,46 +1,81 @@
 package com.example.aste.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.EnrichedTrackPoint
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.TripPeaks
 import com.example.aste.utils.formatDuration
+import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
+import com.patrykandpatrick.vico.compose.cartesian.Zoom
+import com.patrykandpatrick.vico.compose.cartesian.axis.Axis
+import com.patrykandpatrick.vico.compose.cartesian.axis.HorizontalAxis
+import com.patrykandpatrick.vico.compose.cartesian.axis.VerticalAxis
+import com.patrykandpatrick.vico.compose.cartesian.data.CartesianChartModelProducer
+import com.patrykandpatrick.vico.compose.cartesian.data.CartesianLayerRangeProvider
+import com.patrykandpatrick.vico.compose.cartesian.data.CartesianValueFormatter
+import com.patrykandpatrick.vico.compose.cartesian.data.lineModel
+import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.marker.CartesianMarker
+import com.patrykandpatrick.vico.compose.cartesian.marker.CartesianMarkerVisibilityListener
+import com.patrykandpatrick.vico.compose.cartesian.marker.DefaultCartesianMarker
+import com.patrykandpatrick.vico.compose.cartesian.marker.rememberDefaultCartesianMarker
+import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoZoomState
+import com.patrykandpatrick.vico.compose.common.DashedShape
+import com.patrykandpatrick.vico.compose.common.Fill
+import com.patrykandpatrick.vico.compose.common.Insets
+import com.patrykandpatrick.vico.compose.common.component.LineComponent
+import com.patrykandpatrick.vico.compose.common.component.ShapeComponent
+import com.patrykandpatrick.vico.compose.common.component.TextComponent
+import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import java.util.Locale
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private val AltitudeLineColor = Color(0xFF66BB6A)
-private val AltitudeFillColor = Color(0xFF66BB6A).copy(alpha = 0.24f)
 private val SpeedLineColor = Color(0xFF448AFF)
-private val SpeedFillColor = Color(0xFF448AFF).copy(alpha = 0.34f)
-private val TopSpeedDotColor = Color(0xFFFF5722)
-private val PeakElevDotColor = Color(0xFF00C853)
+private val AxisGridColor = Color.White.copy(alpha = 0.08f)
+
+private val TimeAxisLabelsKey = ExtraStore.Key<List<String>>()
+private val DistAxisLabelsKey = ExtraStore.Key<List<String>>()
+private val UseDistAxisKey = ExtraStore.Key<Boolean>()
 
 /**
- * Flat dual-axis overlaid Altitude (left, green) and Speed (right, blue) chart with
- * subtle opening reveal, peak markers, Time/Distance X-axis toggle, and touch scrubbing.
+ * Vico-powered dual-axis Altitude (left, emerald) and Speed (right, blue) chart
+ * with smooth gradient fills, Time/Distance X-axis toggle, interactive dashed
+ * scrubber with haptic feedback, and an isolated readout header.
  */
 @Composable
 fun CombinedSpeedAltitudeGraph(
@@ -51,90 +86,298 @@ fun CombinedSpeedAltitudeGraph(
     onScrubIndexChanged: ((Int?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val safeSelectedIndex = selectedIndex?.takeIf { it in points.indices }
+    val haptics = LocalHapticFeedback.current
     var useDistanceAxis by remember { mutableStateOf(false) }
+    var scrubbedIndex by remember { mutableStateOf<Int?>(null) }
+    var lastHapticSampleIdx by remember { mutableIntStateOf(-1) }
 
-    // Smooth opening left-to-right reveal animation
-    val revealProgress = remember(points.size) { Animatable(0f) }
-    LaunchedEffect(points.size) {
-        revealProgress.snapTo(0f)
-        revealProgress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing)
-        )
+    val activeIndex = (scrubbedIndex ?: selectedIndex)?.takeIf { it in points.indices }
+
+    val drawIndices = remember(points.size) {
+        TripAnalytics.downsampleIndices(points.size, maxPoints = 180)
     }
-
-    val rawSpeeds = remember(points) { points.map { it.effectiveSpeedKmH.toFloat() } }
+    val rawSpeeds = remember(points) { points.map { it.effectiveSpeedKmH } }
     val displaySpeeds = remember(rawSpeeds) { smoothSeries(rawSpeeds, window = 3) }
-    val altitudes = remember(points) { points.map { it.point.altitudeMeters.toFloat() } }
-    val drawIndices = remember(points.size) { TripAnalytics.downsampleIndices(points.size, maxPoints = 260) }
-    val chartAltitudes = remember(altitudes, drawIndices) { drawIndices.map { altitudes[it] } }
-    val chartSpeeds = remember(displaySpeeds, drawIndices) { drawIndices.map { displaySpeeds[it] } }
-
-    val speedAxis = remember(displaySpeeds) {
-        computeNiceScale(
-            minVal = 0f,
-            maxVal = (displaySpeeds.maxOrNull() ?: 10f).coerceAtLeast(1f),
-            ticks = 5
-        )
+    val altitudes = remember(points) { points.map { it.point.altitudeMeters } }
+    val speedSpan = remember(displaySpeeds) {
+        val maxS = displaySpeeds.maxOrNull() ?: 10.0
+        val minS = displaySpeeds.minOrNull() ?: 0.0
+        maxS - minS
     }
 
-    val altAxis = remember(altitudes, hasElevation) {
-        if (!hasElevation || altitudes.isEmpty()) {
-            NiceAxisScale(0f, 100f, listOf(100f, 75f, 50f, 25f, 0f))
-        } else {
-            val nonZero = altitudes.filter { it != 0f }.ifEmpty { altitudes }
-            val minA = nonZero.minOrNull() ?: 0f
-            val maxA = (nonZero.maxOrNull() ?: 10f).let { if (it - minA < 1f) minA + 10f else it }
-            computeNiceScale(minVal = minA, maxVal = maxA, ticks = 5)
+    val modelProducer = remember { CartesianChartModelProducer() }
+
+    LaunchedEffect(points, hasElevation, drawIndices, useDistanceAxis) {
+        if (points.size < 2 || drawIndices.size < 2) return@LaunchedEffect
+        val chartAltitudes = drawIndices.map { altitudes[it] }
+        val chartSpeeds = drawIndices.map { displaySpeeds[it] }
+        val timeLabels = drawIndices.map { idx -> formatDuration(points[idx].elapsedSeconds) }
+        val distLabels = drawIndices.map { idx ->
+            String.format(Locale.US, "%.1f", points[idx].cumulativeDistanceMeters / 1000.0)
+        }
+        modelProducer.runTransaction {
+            if (hasElevation) {
+                lineModel { series(chartAltitudes) }
+            }
+            lineModel { series(chartSpeeds) }
+            extras { store ->
+                store[TimeAxisLabelsKey] = timeLabels
+                store[DistAxisLabelsKey] = distLabels
+                store[UseDistAxisKey] = useDistanceAxis
+            }
         }
     }
 
-    val totalDurationSec = points.lastOrNull()?.elapsedSeconds ?: 0L
-    val totalDistanceKm = (points.lastOrNull()?.cumulativeDistanceMeters ?: 0.0) / 1000.0
+    val altitudeAreaBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                AltitudeLineColor.copy(alpha = 0.28f),
+                AltitudeLineColor.copy(alpha = 0.06f),
+                Color.Transparent
+            )
+        )
+    }
+    val speedAreaBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                SpeedLineColor.copy(alpha = 0.34f),
+                SpeedLineColor.copy(alpha = 0.08f),
+                Color.Transparent
+            )
+        )
+    }
+
+    val altitudeLine = LineCartesianLayer.rememberLine(
+        fill = remember { LineCartesianLayer.LineFill.single(Fill(AltitudeLineColor)) },
+        stroke = remember { LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp) },
+        areaFill = remember { LineCartesianLayer.AreaFill.single(Fill(altitudeAreaBrush)) },
+        interpolator = remember { LineCartesianLayer.Interpolator.cubic(curvature = 0.4f) }
+    )
+    val speedLine = LineCartesianLayer.rememberLine(
+        fill = remember { LineCartesianLayer.LineFill.single(Fill(SpeedLineColor)) },
+        stroke = remember { LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp) },
+        areaFill = remember { LineCartesianLayer.AreaFill.single(Fill(speedAreaBrush)) },
+        interpolator = remember { LineCartesianLayer.Interpolator.cubic(curvature = 0.4f) }
+    )
+
+    val altRangeProvider = remember(altitudes, hasElevation) {
+        if (!hasElevation || altitudes.isEmpty()) {
+            CartesianLayerRangeProvider.fixed(minY = 0.0, maxY = 100.0)
+        } else {
+            val nonZero = altitudes.filter { it != 0.0 }.ifEmpty { altitudes }
+            val minA = nonZero.minOrNull() ?: 0.0
+            val maxA = (nonZero.maxOrNull() ?: 10.0).let { if (it - minA < 2.0) minA + 10.0 else it }
+            val pad = (maxA - minA) * 0.12
+            CartesianLayerRangeProvider.fixed(minY = minA - pad, maxY = maxA + pad)
+        }
+    }
+    val speedRangeProvider = remember(displaySpeeds) {
+        val maxS = (displaySpeeds.maxOrNull() ?: 10.0).coerceAtLeast(1.0)
+        CartesianLayerRangeProvider.fixed(minY = 0.0, maxY = maxS * 1.12)
+    }
+
+    val altitudeLayer = rememberLineCartesianLayer(
+        lineProvider = LineCartesianLayer.LineProvider.series(altitudeLine),
+        rangeProvider = altRangeProvider,
+        verticalAxisPosition = Axis.Position.Vertical.Start
+    )
+    val speedLayer = rememberLineCartesianLayer(
+        lineProvider = LineCartesianLayer.LineProvider.series(speedLine),
+        rangeProvider = speedRangeProvider,
+        verticalAxisPosition = Axis.Position.Vertical.End
+    )
+
+    val gridLine = remember {
+        LineComponent(
+            fill = Fill(AxisGridColor),
+            thickness = 1.dp,
+            shape = DashedShape(shape = RectangleShape, dashLength = 4.dp, gapLength = 4.dp)
+        )
+    }
+    val startAxisLine = remember(hasElevation) {
+        LineComponent(
+            fill = Fill(if (hasElevation) AltitudeLineColor.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f)),
+            thickness = 1.dp
+        )
+    }
+    val endAxisLine = remember {
+        LineComponent(
+            fill = Fill(SpeedLineColor.copy(alpha = 0.5f)),
+            thickness = 1.dp
+        )
+    }
+    val startLabel = remember(hasElevation) {
+        TextComponent(
+            textStyle = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 10.sp,
+                color = if (hasElevation) AltitudeLineColor.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.25f),
+                fontFeatureSettings = "tnum"
+            ),
+            padding = Insets(end = 5.dp)
+        )
+    }
+    val endLabel = remember {
+        TextComponent(
+            textStyle = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 10.sp,
+                color = SpeedLineColor.copy(alpha = 0.92f),
+                fontFeatureSettings = "tnum"
+            ),
+            padding = Insets(start = 5.dp)
+        )
+    }
+    val bottomLabel = remember {
+        TextComponent(
+            textStyle = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 10.sp,
+                color = Color.White.copy(alpha = 0.65f),
+                fontFeatureSettings = "tnum"
+            ),
+            padding = Insets(top = 5.dp)
+        )
+    }
+
+    val startValueFormatter = remember(hasElevation) {
+        CartesianValueFormatter { _, value, _ ->
+            if (hasElevation) "${value.roundToInt()}" else "--"
+        }
+    }
+    val endValueFormatter = remember(speedSpan) {
+        CartesianValueFormatter { _, value, _ ->
+            if (speedSpan < 10.0) String.format(Locale.US, "%.1f", value) else "${value.roundToInt()}"
+        }
+    }
+    val xValueFormatter = remember {
+        CartesianValueFormatter { context, x, _ ->
+            val useDist = context.model.extraStore.getOrNull(UseDistAxisKey) == true
+            val labels = context.model.extraStore.getOrNull(
+                if (useDist) DistAxisLabelsKey else TimeAxisLabelsKey
+            ).orEmpty()
+            labels.getOrNull(x.roundToInt()) ?: ""
+        }
+    }
+    val xSpacing = remember(drawIndices.size) {
+        (drawIndices.size / 4).coerceAtLeast(1)
+    }
+
+    val scrubberGuideline = remember {
+        LineComponent(
+            fill = Fill(Color.White.copy(alpha = 0.6f)),
+            thickness = 1.2.dp,
+            shape = DashedShape(shape = RectangleShape, dashLength = 5.dp, gapLength = 4.dp)
+        )
+    }
+
+    val marker = rememberDefaultCartesianMarker(
+        label = remember { TextComponent(textStyle = TextStyle(fontSize = 0.sp, color = Color.Transparent)) },
+        valueFormatter = remember { DefaultCartesianMarker.ValueFormatter { _, _ -> "" } },
+        indicator = { color ->
+            ShapeComponent(
+                fill = Fill(color),
+                shape = CircleShape,
+                strokeFill = Fill(Color.White),
+                strokeThickness = 2.dp
+            )
+        },
+        indicatorSize = 10.dp,
+        guideline = scrubberGuideline
+    )
+
+    val markerVisibilityListener = remember(drawIndices, onScrubIndexChanged, haptics) {
+        object : CartesianMarkerVisibilityListener {
+            private fun handleTarget(targets: List<CartesianMarker.Target>) {
+                val sampleIdx = targets.firstOrNull()?.x?.roundToInt() ?: return
+                val originalIdx = drawIndices.getOrNull(sampleIdx) ?: return
+                if (sampleIdx != lastHapticSampleIdx) {
+                    lastHapticSampleIdx = sampleIdx
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                scrubbedIndex = originalIdx
+                onScrubIndexChanged?.invoke(originalIdx)
+            }
+
+            override fun onShown(marker: CartesianMarker, targets: List<CartesianMarker.Target>) {
+                handleTarget(targets)
+            }
+
+            override fun onUpdated(marker: CartesianMarker, targets: List<CartesianMarker.Target>) {
+                handleTarget(targets)
+            }
+
+            override fun onHidden(marker: CartesianMarker) {
+                lastHapticSampleIdx = -1
+                scrubbedIndex = null
+                onScrubIndexChanged?.invoke(null)
+            }
+        }
+    }
+
+    val startAxis = VerticalAxis.rememberStart(
+        line = startAxisLine,
+        label = startLabel,
+        tick = null,
+        guideline = gridLine,
+        valueFormatter = startValueFormatter,
+        itemPlacer = remember { VerticalAxis.ItemPlacer.count(count = { 5 }) }
+    )
+    val endAxis = VerticalAxis.rememberEnd(
+        line = endAxisLine,
+        label = endLabel,
+        tick = null,
+        guideline = null,
+        valueFormatter = endValueFormatter,
+        itemPlacer = remember { VerticalAxis.ItemPlacer.count(count = { 5 }) }
+    )
+    val bottomAxis = HorizontalAxis.rememberBottom(
+        line = null,
+        label = bottomLabel,
+        tick = null,
+        guideline = null,
+        valueFormatter = xValueFormatter,
+        itemPlacer = remember(xSpacing) {
+            HorizontalAxis.ItemPlacer.aligned(
+                spacing = { xSpacing },
+                addExtremeLabelPadding = true
+            )
+        }
+    )
+
+    val chart = if (hasElevation) {
+        rememberCartesianChart(
+            altitudeLayer,
+            speedLayer,
+            startAxis = startAxis,
+            endAxis = endAxis,
+            bottomAxis = bottomAxis,
+            marker = marker,
+            markerVisibilityListener = markerVisibilityListener
+        )
+    } else {
+        rememberCartesianChart(
+            speedLayer,
+            startAxis = startAxis,
+            endAxis = endAxis,
+            bottomAxis = bottomAxis,
+            marker = marker,
+            markerVisibilityListener = markerVisibilityListener
+        )
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {
-        // Dual axis titles + live scrubbed values
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val altHeaderText = when {
-                !hasElevation -> "Altitude (no data)"
-                safeSelectedIndex != null -> {
-                    String.format(Locale.US, "Altitude: %.0f m", altitudes[safeSelectedIndex])
-                }
-                else -> "Altitude (m)"
-            }
-            Text(
-                text = altHeaderText,
-                fontSize = 12.sp,
-                fontWeight = if (safeSelectedIndex != null && hasElevation) FontWeight.Bold else FontWeight.Medium,
-                color = if (hasElevation) AltitudeLineColor else Color.White.copy(alpha = 0.35f)
-            )
-
-            val speedHeaderText = if (safeSelectedIndex != null) {
-                val spd = rawSpeeds[safeSelectedIndex]
-                if (speedAxis.max - speedAxis.min < 10f) {
-                    String.format(Locale.US, "Speed: %.1f km/h", spd)
-                } else {
-                    String.format(Locale.US, "Speed: %.0f km/h", spd)
-                }
-            } else {
-                "Speed (km/h)"
-            }
-            Text(
-                text = speedHeaderText,
-                fontSize = 12.sp,
-                fontWeight = if (safeSelectedIndex != null) FontWeight.Bold else FontWeight.Medium,
-                color = SpeedLineColor
-            )
-        }
+        // Isolated scrub readout header so touch inspection never recomposes surrounding UI
+        ChartReadoutHeader(
+            hasElevation = hasElevation,
+            altitudeMeters = activeIndex?.let { altitudes.getOrNull(it) },
+            speedKmH = activeIndex?.let { rawSpeeds.getOrNull(it) },
+            useDecimalSpeed = speedSpan < 10.0
+        )
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -142,321 +385,133 @@ fun CombinedSpeedAltitudeGraph(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(170.dp),
+                    .height(185.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Insufficient GPS points for chart",
+                    fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
                     color = Color.White.copy(alpha = 0.5f)
                 )
             }
         } else {
-            Row(
+            CartesianChartHost(
+                chart = chart,
+                modelProducer = modelProducer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(185.dp)
-            ) {
-                // Left Y-Axis (Altitude, green)
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(34.dp)
-                        .padding(end = 5.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.End
-                ) {
-                    altAxis.labels.forEach { tick ->
-                        Text(
-                            text = if (hasElevation) formatTick(tick, altAxis.max - altAxis.min) else "--",
-                            fontSize = 10.sp,
-                            color = if (hasElevation) AltitudeLineColor.copy(alpha = 0.85f)
-                            else Color.White.copy(alpha = 0.25f)
-                        )
-                    }
-                }
-
-                val gestureModifier = if (onScrubIndexChanged != null) {
-                    Modifier
-                        .pointerInput(points.size) {
-                            detectTapGestures { offset ->
-                                val idx = xToIndex(offset.x, size.width.toFloat(), points.size)
-                                onScrubIndexChanged(if (idx == safeSelectedIndex) null else idx)
-                            }
-                        }
-                        .pointerInput(points.size) {
-                            detectHorizontalDragGestures { change, _ ->
-                                change.consume()
-                                val idx = xToIndex(change.position.x, size.width.toFloat(), points.size)
-                                onScrubIndexChanged(idx)
-                            }
-                        }
-                } else {
-                    Modifier
-                }
-
-                Canvas(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .then(gestureModifier)
-                ) {
-                    val width = size.width
-                    val height = size.height
-                    val stepX = width / (points.size - 1)
-                    val sampledStepX = width / (drawIndices.size - 1).coerceAtLeast(1)
-                    val gridRows = 4
-
-                    // Horizontal subtle grid lines
-                    for (i in 0..gridRows) {
-                        val y = height * (i.toFloat() / gridRows)
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.08f),
-                            start = Offset(0f, y),
-                            end = Offset(width, y),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                    }
-
-                    // Left green vertical axis line & right blue vertical axis line
-                    drawLine(
-                        color = if (hasElevation) AltitudeLineColor.copy(alpha = 0.55f)
-                        else Color.White.copy(alpha = 0.14f),
-                        start = Offset(0f, 0f),
-                        end = Offset(0f, height),
-                        strokeWidth = 1.dp.toPx()
-                    )
-                    drawLine(
-                        color = SpeedLineColor.copy(alpha = 0.55f),
-                        start = Offset(width, 0f),
-                        end = Offset(width, height),
-                        strokeWidth = 1.dp.toPx()
-                    )
-
-                    // Left-to-right animated clip reveal for curves (downsampled for long trips)
-                    clipRect(right = width * revealProgress.value) {
-                        if (hasElevation) {
-                            drawSeries(
-                                values = chartAltitudes,
-                                minY = altAxis.min,
-                                maxY = altAxis.max,
-                                stepX = sampledStepX,
-                                height = height,
-                                strokeColor = AltitudeLineColor,
-                                fillColor = AltitudeFillColor
-                            )
-                        }
-
-                        drawSeries(
-                            values = chartSpeeds,
-                            minY = speedAxis.min,
-                            maxY = speedAxis.max,
-                            stepX = sampledStepX,
-                            height = height,
-                            strokeColor = SpeedLineColor,
-                            fillColor = SpeedFillColor
-                        )
-                    }
-
-                    // Peak marker dots once reveal mostly finishes
-                    if (revealProgress.value > 0.85f) {
-                        peaks?.topSpeedIndex?.takeIf { it in displaySpeeds.indices }?.let { idx ->
-                            val x = idx * stepX
-                            val spdRange = (speedAxis.max - speedAxis.min).coerceAtLeast(1f)
-                            val y = height - (((displaySpeeds[idx] - speedAxis.min) / spdRange).coerceIn(0f, 1f) * height)
-                            drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(x, y))
-                            drawCircle(color = TopSpeedDotColor, radius = 3.dp.toPx(), center = Offset(x, y))
-                        }
-
-                        if (hasElevation) {
-                            peaks?.highestElevationIndex?.takeIf { it in altitudes.indices }?.let { idx ->
-                                val x = idx * stepX
-                                val altRange = (altAxis.max - altAxis.min).coerceAtLeast(1f)
-                                val y = height - (((altitudes[idx] - altAxis.min) / altRange).coerceIn(0f, 1f) * height)
-                                drawCircle(color = Color.White, radius = 4.5.dp.toPx(), center = Offset(x, y))
-                                drawCircle(color = PeakElevDotColor, radius = 3.dp.toPx(), center = Offset(x, y))
-                            }
-                        }
-                    }
-
-                    // Interactive scrub / replay crosshair + dual dots
-                    if (safeSelectedIndex != null) {
-                        val activeX = safeSelectedIndex * stepX
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.55f),
-                            start = Offset(activeX, 0f),
-                            end = Offset(activeX, height),
-                            strokeWidth = 1.2.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                        )
-
-                        if (hasElevation) {
-                            val altRange = (altAxis.max - altAxis.min).coerceAtLeast(1f)
-                            val altY = height - (((altitudes[safeSelectedIndex] - altAxis.min) / altRange).coerceIn(0f, 1f) * height)
-                            drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(activeX, altY))
-                            drawCircle(color = AltitudeLineColor, radius = 3.5.dp.toPx(), center = Offset(activeX, altY))
-                        }
-
-                        val spdRange = (speedAxis.max - speedAxis.min).coerceAtLeast(1f)
-                        val spdY = height - (((displaySpeeds[safeSelectedIndex] - speedAxis.min) / spdRange).coerceIn(0f, 1f) * height)
-                        drawCircle(color = Color.White, radius = 5.5.dp.toPx(), center = Offset(activeX, spdY))
-                        drawCircle(color = SpeedLineColor, radius = 3.5.dp.toPx(), center = Offset(activeX, spdY))
-                    }
-                }
-
-                // Right Y-Axis (Speed, blue)
-                Column(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(34.dp)
-                        .padding(start = 5.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.Start
-                ) {
-                    speedAxis.labels.forEach { tick ->
-                        Text(
-                            text = formatTick(tick, speedAxis.max - speedAxis.min),
-                            fontSize = 10.sp,
-                            color = SpeedLineColor.copy(alpha = 0.90f)
-                        )
-                    }
-                }
-            }
-
-            // Bottom X-Axis Labels (Time or Distance)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 34.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                for (i in 0..4) {
-                    val label = if (useDistanceAxis) {
-                        String.format(Locale.US, "%.1f", totalDistanceKm * (i / 4.0))
-                    } else {
-                        val t = (totalDurationSec * (i / 4.0)).roundToInt().toLong()
-                        formatDuration(t)
-                    }
-                    Text(
-                        text = label,
-                        fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.65f)
-                    )
-                }
-            }
+                    .height(198.dp),
+                scrollState = rememberVicoScrollState(scrollEnabled = false),
+                zoomState = rememberVicoZoomState(
+                    zoomEnabled = false,
+                    initialZoom = Zoom.Content
+                ),
+                animationSpec = MaterialTheme.motionScheme.slowEffectsSpec()
+            )
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, start = 34.dp, end = 34.dp),
+                    .padding(top = 4.dp, start = 28.dp, end = 28.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val topSpeedKmH = peaks?.topSpeedIndex?.let { rawSpeeds.getOrNull(it) }?.takeIf { it > 0.0 }
                 Text(
-                    text = if (safeSelectedIndex == null) "Drag chart to inspect" else "",
-                    fontSize = 9.sp,
-                    color = Color.White.copy(alpha = 0.38f)
+                    text = when {
+                        activeIndex != null -> {
+                            val pt = points[activeIndex]
+                            "${formatDuration(pt.elapsedSeconds)} • ${
+                                String.format(Locale.US, "%.2f km", pt.cumulativeDistanceMeters / 1000.0)
+                            }"
+                        }
+                        topSpeedKmH != null -> {
+                            String.format(Locale.US, "Top %.1f km/h • Drag to inspect", topSpeedKmH)
+                        }
+                        else -> "Drag chart to inspect"
+                    },
+                    style = TextStyle(
+                        fontFamily = PlusJakartaSansFontFamily,
+                        fontSize = 9.5.sp,
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontFeatureSettings = "tnum"
+                    )
                 )
                 Text(
                     text = if (useDistanceAxis) "Distance (km) ⇄" else "Time ⇄",
-                    fontSize = 10.sp,
+                    fontFamily = PlusJakartaSansFontFamily,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.68f),
-                    modifier = Modifier.clickable { useDistanceAxis = !useDistanceAxis }
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        useDistanceAxis = !useDistanceAxis
+                    }
                 )
             }
         }
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSeries(
-    values: List<Float>,
-    minY: Float,
-    maxY: Float,
-    stepX: Float,
-    height: Float,
-    strokeColor: Color,
-    fillColor: Color
+@Composable
+private fun ChartReadoutHeader(
+    hasElevation: Boolean,
+    altitudeMeters: Double?,
+    speedKmH: Double?,
+    useDecimalSpeed: Boolean
 ) {
-    val range = (maxY - minY).coerceAtLeast(0.001f)
-    val strokePath = Path()
-    val fillPath = Path()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        val altHeaderText = when {
+            !hasElevation -> "Altitude (no data)"
+            altitudeMeters != null -> String.format(Locale.US, "Altitude: %.0f m", altitudeMeters)
+            else -> "Altitude (m)"
+        }
+        Text(
+            text = altHeaderText,
+            style = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 12.sp,
+                fontWeight = if (altitudeMeters != null && hasElevation) FontWeight.Bold else FontWeight.Medium,
+                color = if (hasElevation) AltitudeLineColor else Color.White.copy(alpha = 0.35f),
+                fontFeatureSettings = "tnum"
+            )
+        )
 
-    for (i in values.indices) {
-        val x = i * stepX
-        val norm = ((values[i] - minY) / range).coerceIn(0f, 1f)
-        val y = height - (norm * height)
-        if (i == 0) {
-            strokePath.moveTo(x, y)
-            fillPath.moveTo(x, height)
-            fillPath.lineTo(x, y)
+        val speedHeaderText = if (speedKmH != null) {
+            if (useDecimalSpeed) {
+                String.format(Locale.US, "Speed: %.1f km/h", speedKmH)
+            } else {
+                String.format(Locale.US, "Speed: %.0f km/h", speedKmH)
+            }
         } else {
-            strokePath.lineTo(x, y)
-            fillPath.lineTo(x, y)
+            "Speed (km/h)"
         }
-        if (i == values.lastIndex) {
-            fillPath.lineTo(x, height)
-            fillPath.close()
-        }
+        Text(
+            text = speedHeaderText,
+            style = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 12.sp,
+                fontWeight = if (speedKmH != null) FontWeight.Bold else FontWeight.Medium,
+                color = SpeedLineColor,
+                fontFeatureSettings = "tnum"
+            )
+        )
     }
-
-    drawPath(path = fillPath, color = fillColor)
-    drawPath(path = strokePath, color = strokeColor, style = Stroke(width = 1.6.dp.toPx()))
 }
 
-private data class NiceAxisScale(
-    val min: Float,
-    val max: Float,
-    val labels: List<Float>
-)
-
-private fun computeNiceScale(minVal: Float, maxVal: Float, ticks: Int): NiceAxisScale {
-    val span = (maxVal - minVal).coerceAtLeast(0.1f)
-    val rawStep = span / (ticks - 1)
-    val step = when {
-        rawStep <= 0.5f -> 0.5f
-        rawStep <= 1f -> 1f
-        rawStep <= 2f -> 2f
-        rawStep <= 5f -> 5f
-        rawStep <= 10f -> 10f
-        rawStep <= 15f -> 15f
-        rawStep <= 20f -> 20f
-        rawStep <= 25f -> 25f
-        rawStep <= 50f -> 50f
-        rawStep <= 100f -> 100f
-        else -> (ceil(rawStep / 50f) * 50f)
-    }
-
-    val niceMin = (floor(minVal / step) * step)
-    val niceMax = niceMin + step * (ticks - 1)
-    val adjustedMax = if (niceMax < maxVal) niceMax + step else niceMax
-    val actualStep = (adjustedMax - niceMin) / (ticks - 1)
-    val labels = (ticks - 1 downTo 0).map { i -> niceMin + actualStep * i }
-    return NiceAxisScale(min = niceMin, max = adjustedMax, labels = labels)
-}
-
-private fun smoothSeries(values: List<Float>, window: Int): List<Float> {
+private fun smoothSeries(values: List<Double>, window: Int): List<Double> {
     if (values.size < 3 || window <= 1) return values
     val half = window / 2
     return List(values.size) { i ->
         val from = (i - half).coerceAtLeast(0)
         val to = (i + half).coerceAtMost(values.lastIndex)
-        var sum = 0f
+        var sum = 0.0
         for (j in from..to) sum += values[j]
         sum / (to - from + 1)
     }
-}
-
-private fun formatTick(value: Float, range: Float): String {
-    return if (range < 10f) {
-        String.format(Locale.US, "%.1f", value)
-    } else {
-        "${value.roundToInt()}"
-    }
-}
-
-private fun xToIndex(x: Float, width: Float, count: Int): Int {
-    if (count <= 1 || width <= 0f) return 0
-    return ((x / width).coerceIn(0f, 1f) * (count - 1)).roundToInt().coerceIn(0, count - 1)
 }

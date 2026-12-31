@@ -3,8 +3,6 @@ package com.example.aste.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -70,7 +68,7 @@ data class FloatingChromePalette(
 
 @Composable
 fun rememberFloatingChromePalette(isLightChrome: Boolean): FloatingChromePalette {
-    val animSpec = tween<Color>(durationMillis = 220)
+    val animSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec<Color>()
 
     val glassSurface by animateColorAsState(
         targetValue = if (isLightChrome) LightGlassSurface.copy(alpha = 0.82f)
@@ -173,8 +171,8 @@ fun FloatingGlassMenu(
     // Subtle tap-outside backdrop (keeps map visible & vibrant behind the glass)
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(180)),
-        exit = fadeOut(animationSpec = tween(140))
+        enter = fadeIn(animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.defaultEffectsSpec()),
+        exit = fadeOut(animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.defaultEffectsSpec())
     ) {
         Box(
             modifier = Modifier
@@ -204,13 +202,13 @@ fun FloatingGlassMenu(
             enter = scaleIn(
                 initialScale = 0.82f,
                 transformOrigin = TransformOrigin(0.90f, 0f),
-                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-            ) + fadeIn(animationSpec = tween(170)),
+                animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.defaultSpatialSpec()
+            ) + fadeIn(animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec()),
             exit = scaleOut(
                 targetScale = 0.86f,
                 transformOrigin = TransformOrigin(0.90f, 0f),
-                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-            ) + fadeOut(animationSpec = tween(130))
+                animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.defaultSpatialSpec()
+            ) + fadeOut(animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec())
         ) {
             val glassMod = if (hazeState != null) {
                 Modifier.hazeEffect(
