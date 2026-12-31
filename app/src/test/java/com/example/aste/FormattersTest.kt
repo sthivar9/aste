@@ -39,4 +39,12 @@ class FormattersTest {
         assertEquals("45m", formatTotalDuration(2700))
         assertEquals("1h 30m", formatTotalDuration(5400))
     }
+
+    @Test
+    fun formatCompactDuration_matchesProfileAndTripComplete() {
+        assertEquals("0s", com.example.aste.utils.formatCompactDuration(0))
+        assertEquals("38s", com.example.aste.utils.formatCompactDuration(38))
+        assertEquals("4m 31s", com.example.aste.utils.formatCompactDuration(271))
+        assertEquals("1h 05m", com.example.aste.utils.formatCompactDuration(3900))
+    }
 }

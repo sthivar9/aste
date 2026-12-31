@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +35,7 @@ import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.EnrichedTrackPoint
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.TripPeaks
-import com.example.aste.utils.formatDuration
+import com.example.aste.utils.formatCompactDuration
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.Zoom
 import com.patrykandpatrick.vico.compose.cartesian.axis.Axis
@@ -50,6 +51,7 @@ import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLa
 import com.patrykandpatrick.vico.compose.cartesian.marker.CartesianMarker
 import com.patrykandpatrick.vico.compose.cartesian.marker.CartesianMarkerVisibilityListener
 import com.patrykandpatrick.vico.compose.cartesian.marker.DefaultCartesianMarker
+import com.patrykandpatrick.vico.compose.cartesian.marker.LineCartesianLayerMarkerTarget
 import com.patrykandpatrick.vico.compose.cartesian.marker.rememberDefaultCartesianMarker
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
@@ -64,18 +66,15 @@ import com.patrykandpatrick.vico.compose.common.data.ExtraStore
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val AltitudeLineColor = Color(0xFF66BB6A)
-private val SpeedLineColor = Color(0xFF448AFF)
-private val AxisGridColor = Color.White.copy(alpha = 0.08f)
-
 private val TimeAxisLabelsKey = ExtraStore.Key<List<String>>()
 private val DistAxisLabelsKey = ExtraStore.Key<List<String>>()
 private val UseDistAxisKey = ExtraStore.Key<Boolean>()
 
 /**
  * Vico-powered dual-axis Altitude (left, emerald) and Speed (right, blue) chart
- * with smooth gradient fills, Time/Distance X-axis toggle, interactive dashed
- * scrubber with haptic feedback, and an isolated readout header.
+ * adapting smoothly to Dark (`#0D1117`) and Light (`#F6F8FA`) palettes, with
+ * gradient fills, Time/Distance X-axis toggle, floating scrubber tooltip pill
+ * matching Profile's Distance Trend chart, haptic feedback, and isolated header.
  */
 @Composable
 fun CombinedSpeedAltitudeGraph(
@@ -84,8 +83,19 @@ fun CombinedSpeedAltitudeGraph(
     peaks: TripPeaks? = null,
     selectedIndex: Int? = null,
     onScrubIndexChanged: ((Int?) -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isLightTheme: Boolean = false
 ) {
+    val altitudeLineColor = if (isLightTheme) Color(0xFF059669) else Color(0xFF10B981)
+    val speedLineColor = if (isLightTheme) Color(0xFF2563EB) else Color(0xFF3B82F6)
+    val gridColor = if (isLightTheme) Color(0xFFCBD5E1) else Color.White.copy(alpha = 0.10f)
+    val textPrimary = if (isLightTheme) Color(0xFF0F172A) else Color.White
+    val textSecondary = if (isLightTheme) Color(0xFF64748B) else Color(0xFF8B949E)
+    val textMuted = if (isLightTheme) Color(0xFF94A3B8) else Color.White.copy(alpha = 0.42f)
+    val tooltipBg = if (isLightTheme) Color.White else Color(0xFF1E2633)
+    val tooltipBorder = if (isLightTheme) Color(0xFFCBD5E1) else Color(0xFFA855F7).copy(alpha = 0.55f)
+    val scrubberColor = if (isLightTheme) Color(0xFF7C3AED) else Color(0xFFA855F7)
+
     val haptics = LocalHapticFeedback.current
     var useDistanceAxis by remember { mutableStateOf(false) }
     var scrubbedIndex by remember { mutableStateOf<Int?>(null) }
@@ -111,7 +121,7 @@ fun CombinedSpeedAltitudeGraph(
         if (points.size < 2 || drawIndices.size < 2) return@LaunchedEffect
         val chartAltitudes = drawIndices.map { altitudes[it] }
         val chartSpeeds = drawIndices.map { displaySpeeds[it] }
-        val timeLabels = drawIndices.map { idx -> formatDuration(points[idx].elapsedSeconds) }
+        val timeLabels = drawIndices.map { idx -> formatCompactDuration(points[idx].elapsedSeconds) }
         val distLabels = drawIndices.map { idx ->
             String.format(Locale.US, "%.1f", points[idx].cumulativeDistanceMeters / 1000.0)
         }
@@ -128,35 +138,35 @@ fun CombinedSpeedAltitudeGraph(
         }
     }
 
-    val altitudeAreaBrush = remember {
+    val altitudeAreaBrush = remember(altitudeLineColor, isLightTheme) {
         Brush.verticalGradient(
             colors = listOf(
-                AltitudeLineColor.copy(alpha = 0.28f),
-                AltitudeLineColor.copy(alpha = 0.06f),
+                altitudeLineColor.copy(alpha = if (isLightTheme) 0.20f else 0.28f),
+                altitudeLineColor.copy(alpha = 0.04f),
                 Color.Transparent
             )
         )
     }
-    val speedAreaBrush = remember {
+    val speedAreaBrush = remember(speedLineColor, isLightTheme) {
         Brush.verticalGradient(
             colors = listOf(
-                SpeedLineColor.copy(alpha = 0.34f),
-                SpeedLineColor.copy(alpha = 0.08f),
+                speedLineColor.copy(alpha = if (isLightTheme) 0.22f else 0.34f),
+                speedLineColor.copy(alpha = 0.05f),
                 Color.Transparent
             )
         )
     }
 
     val altitudeLine = LineCartesianLayer.rememberLine(
-        fill = remember { LineCartesianLayer.LineFill.single(Fill(AltitudeLineColor)) },
+        fill = remember(altitudeLineColor) { LineCartesianLayer.LineFill.single(Fill(altitudeLineColor)) },
         stroke = remember { LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp) },
-        areaFill = remember { LineCartesianLayer.AreaFill.single(Fill(altitudeAreaBrush)) },
+        areaFill = remember(altitudeAreaBrush) { LineCartesianLayer.AreaFill.single(Fill(altitudeAreaBrush)) },
         interpolator = remember { LineCartesianLayer.Interpolator.cubic(curvature = 0.4f) }
     )
     val speedLine = LineCartesianLayer.rememberLine(
-        fill = remember { LineCartesianLayer.LineFill.single(Fill(SpeedLineColor)) },
+        fill = remember(speedLineColor) { LineCartesianLayer.LineFill.single(Fill(speedLineColor)) },
         stroke = remember { LineCartesianLayer.LineStroke.Continuous(thickness = 2.dp) },
-        areaFill = remember { LineCartesianLayer.AreaFill.single(Fill(speedAreaBrush)) },
+        areaFill = remember(speedAreaBrush) { LineCartesianLayer.AreaFill.single(Fill(speedAreaBrush)) },
         interpolator = remember { LineCartesianLayer.Interpolator.cubic(curvature = 0.4f) }
     )
 
@@ -187,53 +197,53 @@ fun CombinedSpeedAltitudeGraph(
         verticalAxisPosition = Axis.Position.Vertical.End
     )
 
-    val gridLine = remember {
+    val gridLine = remember(gridColor) {
         LineComponent(
-            fill = Fill(AxisGridColor),
+            fill = Fill(gridColor),
             thickness = 1.dp,
             shape = DashedShape(shape = RectangleShape, dashLength = 4.dp, gapLength = 4.dp)
         )
     }
-    val startAxisLine = remember(hasElevation) {
+    val startAxisLine = remember(hasElevation, altitudeLineColor, gridColor) {
         LineComponent(
-            fill = Fill(if (hasElevation) AltitudeLineColor.copy(alpha = 0.5f) else Color.White.copy(alpha = 0.14f)),
+            fill = Fill(if (hasElevation) altitudeLineColor.copy(alpha = 0.5f) else gridColor),
             thickness = 1.dp
         )
     }
-    val endAxisLine = remember {
+    val endAxisLine = remember(speedLineColor) {
         LineComponent(
-            fill = Fill(SpeedLineColor.copy(alpha = 0.5f)),
+            fill = Fill(speedLineColor.copy(alpha = 0.5f)),
             thickness = 1.dp
         )
     }
-    val startLabel = remember(hasElevation) {
+    val startLabel = remember(hasElevation, altitudeLineColor, textMuted) {
         TextComponent(
             textStyle = TextStyle(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
-                color = if (hasElevation) AltitudeLineColor.copy(alpha = 0.9f) else Color.White.copy(alpha = 0.25f),
+                color = if (hasElevation) altitudeLineColor.copy(alpha = 0.9f) else textMuted,
                 fontFeatureSettings = "tnum"
             ),
             padding = Insets(end = 5.dp)
         )
     }
-    val endLabel = remember {
+    val endLabel = remember(speedLineColor) {
         TextComponent(
             textStyle = TextStyle(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
-                color = SpeedLineColor.copy(alpha = 0.92f),
+                color = speedLineColor.copy(alpha = 0.92f),
                 fontFeatureSettings = "tnum"
             ),
             padding = Insets(start = 5.dp)
         )
     }
-    val bottomLabel = remember {
+    val bottomLabel = remember(textSecondary) {
         TextComponent(
             textStyle = TextStyle(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.65f),
+                color = textSecondary,
                 fontFeatureSettings = "tnum"
             ),
             padding = Insets(top = 5.dp)
@@ -263,17 +273,62 @@ fun CombinedSpeedAltitudeGraph(
         (drawIndices.size / 4).coerceAtLeast(1)
     }
 
-    val scrubberGuideline = remember {
+    // Floating scrubber tooltip pill styled to match Profile Distance Trend chart
+    val markerLabel = remember(tooltipBg, tooltipBorder, textPrimary) {
+        TextComponent(
+            textStyle = TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = textPrimary,
+                fontFeatureSettings = "tnum"
+            ),
+            padding = Insets(horizontal = 9.dp, vertical = 4.dp),
+            margins = Insets(bottom = 6.dp),
+            background = ShapeComponent(
+                fill = Fill(tooltipBg),
+                shape = RoundedCornerShape(999.dp),
+                strokeFill = Fill(tooltipBorder),
+                strokeThickness = 1.dp
+            )
+        )
+    }
+
+    val scrubberGuideline = remember(scrubberColor) {
         LineComponent(
-            fill = Fill(Color.White.copy(alpha = 0.6f)),
+            fill = Fill(scrubberColor.copy(alpha = 0.45f)),
             thickness = 1.2.dp,
             shape = DashedShape(shape = RectangleShape, dashLength = 5.dp, gapLength = 4.dp)
         )
     }
 
+    val markerValueFormatter = remember(drawIndices, hasElevation, speedSpan) {
+        DefaultCartesianMarker.ValueFormatter { _, targets ->
+            val sampleIdx = targets
+                .filterIsInstance<LineCartesianLayerMarkerTarget>()
+                .firstOrNull()
+                ?.x
+                ?.roundToInt() ?: return@ValueFormatter ""
+            val origIdx = drawIndices.getOrNull(sampleIdx) ?: return@ValueFormatter ""
+            val spd = rawSpeeds.getOrNull(origIdx) ?: 0.0
+            val spdStr = if (speedSpan < 10.0) {
+                String.format(Locale.US, "%.1f km/h", spd)
+            } else {
+                String.format(Locale.US, "%.0f km/h", spd)
+            }
+            if (hasElevation) {
+                val alt = altitudes.getOrNull(origIdx) ?: 0.0
+                String.format(Locale.US, "%.0f m • %s", alt, spdStr)
+            } else {
+                spdStr
+            }
+        }
+    }
+
     val marker = rememberDefaultCartesianMarker(
-        label = remember { TextComponent(textStyle = TextStyle(fontSize = 0.sp, color = Color.Transparent)) },
-        valueFormatter = remember { DefaultCartesianMarker.ValueFormatter { _, _ -> "" } },
+        label = markerLabel,
+        valueFormatter = markerValueFormatter,
+        labelPosition = DefaultCartesianMarker.LabelPosition.Top,
         indicator = { color ->
             ShapeComponent(
                 fill = Fill(color),
@@ -376,7 +431,10 @@ fun CombinedSpeedAltitudeGraph(
             hasElevation = hasElevation,
             altitudeMeters = activeIndex?.let { altitudes.getOrNull(it) },
             speedKmH = activeIndex?.let { rawSpeeds.getOrNull(it) },
-            useDecimalSpeed = speedSpan < 10.0
+            useDecimalSpeed = speedSpan < 10.0,
+            altitudeColor = altitudeLineColor,
+            speedColor = speedLineColor,
+            disabledColor = textMuted
         )
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -392,7 +450,7 @@ fun CombinedSpeedAltitudeGraph(
                     text = "Insufficient GPS points for chart",
                     fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.5f)
+                    color = textSecondary
                 )
             }
         } else {
@@ -401,7 +459,7 @@ fun CombinedSpeedAltitudeGraph(
                 modelProducer = modelProducer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(198.dp),
+                    .height(206.dp),
                 scrollState = rememberVicoScrollState(scrollEnabled = false),
                 zoomState = rememberVicoZoomState(
                     zoomEnabled = false,
@@ -413,7 +471,7 @@ fun CombinedSpeedAltitudeGraph(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, start = 28.dp, end = 28.dp),
+                    .padding(top = 6.dp, start = 28.dp, end = 28.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -422,7 +480,7 @@ fun CombinedSpeedAltitudeGraph(
                     text = when {
                         activeIndex != null -> {
                             val pt = points[activeIndex]
-                            "${formatDuration(pt.elapsedSeconds)} • ${
+                            "${formatCompactDuration(pt.elapsedSeconds)} • ${
                                 String.format(Locale.US, "%.2f km", pt.cumulativeDistanceMeters / 1000.0)
                             }"
                         }
@@ -433,8 +491,8 @@ fun CombinedSpeedAltitudeGraph(
                     },
                     style = TextStyle(
                         fontFamily = PlusJakartaSansFontFamily,
-                        fontSize = 9.5.sp,
-                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 10.sp,
+                        color = textMuted,
                         fontFeatureSettings = "tnum"
                     )
                 )
@@ -443,7 +501,7 @@ fun CombinedSpeedAltitudeGraph(
                     fontFamily = PlusJakartaSansFontFamily,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = textSecondary,
                     modifier = Modifier.clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         useDistanceAxis = !useDistanceAxis
@@ -459,7 +517,10 @@ private fun ChartReadoutHeader(
     hasElevation: Boolean,
     altitudeMeters: Double?,
     speedKmH: Double?,
-    useDecimalSpeed: Boolean
+    useDecimalSpeed: Boolean,
+    altitudeColor: Color,
+    speedColor: Color,
+    disabledColor: Color
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -477,7 +538,7 @@ private fun ChartReadoutHeader(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 12.sp,
                 fontWeight = if (altitudeMeters != null && hasElevation) FontWeight.Bold else FontWeight.Medium,
-                color = if (hasElevation) AltitudeLineColor else Color.White.copy(alpha = 0.35f),
+                color = if (hasElevation) altitudeColor else disabledColor,
                 fontFeatureSettings = "tnum"
             )
         )
@@ -497,7 +558,7 @@ private fun ChartReadoutHeader(
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 12.sp,
                 fontWeight = if (speedKmH != null) FontWeight.Bold else FontWeight.Medium,
-                color = SpeedLineColor,
+                color = speedColor,
                 fontFeatureSettings = "tnum"
             )
         )

@@ -5,8 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -96,8 +94,8 @@ fun MainScreen(
     }
 
     // Keep floating chrome (bottom navbar, glass menus) & system bars consistent across
-    // Home, Trips, and Profile whenever the active map/app theme is Light Mode.
-    val useLightChrome = selectedAnalyticsSession == null && isHomeLightMap
+    // Home, Trips, Profile, and Trip Analysis whenever Light Mode is active.
+    val useLightChrome = isHomeLightMap
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -359,18 +357,16 @@ fun MainScreen(
             )
         }
 
-        // Standalone full-screen Trip Analytics view: Scale + Fade (Shared Axis Z) from tapped tile
+        // Standalone full-screen Trip Analytics view: opaque vertical slide-up entrance & slide-down exit
         AnimatedVisibility(
             visible = isShowingAnalytics,
-            enter = scaleIn(
-                initialScale = 0.80f,
-                transformOrigin = analyticsTransformOrigin,
-                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec()
+            enter = slideInVertically(
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+                initialOffsetY = { it / 5 }
             ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
-            exit = scaleOut(
-                targetScale = 0.82f,
-                transformOrigin = analyticsTransformOrigin,
-                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec()
+            exit = slideOutVertically(
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+                targetOffsetY = { it / 5 }
             ) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             val session = selectedAnalyticsSession ?: lastAnalyticsSession
@@ -379,7 +375,8 @@ fun MainScreen(
                     session = session,
                     viewModel = viewModel,
                     onBack = { selectedAnalyticsSessionId = null },
-                    onDeleted = { selectedAnalyticsSessionId = null }
+                    onDeleted = { selectedAnalyticsSessionId = null },
+                    isLightTheme = isHomeLightMap
                 )
             }
         }

@@ -28,7 +28,8 @@ internal data class TripAnalyticsComputedData(
     ),
     val tripPeaks: TripPeaks = TripPeaks(topSpeedIndex = null, highestElevationIndex = null),
     val highlights: List<TripHighlight> = emptyList(),
-    val accelerationStats: AccelerationStats = AccelerationStats()
+    val accelerationStats: AccelerationStats = AccelerationStats(),
+    val stationaryRanges: List<LongRange> = emptyList()
 )
 
 internal fun computeTripAnalyticsData(
@@ -52,6 +53,7 @@ internal fun computeTripAnalyticsData(
     } else {
         AccelerationStats()
     }
+    val stationaryRanges = TripReplayController.detectStationaryRanges(enrichedPoints)
 
     return TripAnalyticsComputedData(
         enrichedPoints = enrichedPoints,
@@ -62,6 +64,7 @@ internal fun computeTripAnalyticsData(
         movingStats = movingStats,
         tripPeaks = tripPeaks,
         highlights = highlights,
-        accelerationStats = accelerationStats
+        accelerationStats = accelerationStats,
+        stationaryRanges = stationaryRanges
     )
 }

@@ -24,6 +24,20 @@ object GpxExporter {
         return sdf.format(Date(millis.coerceAtLeast(0L)))
     }
 
+    /**
+     * Generates a clean, readable GPX filename such as `aste_bike_2026-12-30.gpx`.
+     */
+    fun buildExportFileName(session: RideSessionEntity): String {
+        val mode = session.transportMode
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "trip" }
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val dateStr = dateFormat.format(Date(session.startTimeMillis.coerceAtLeast(0L)))
+        return "aste_${mode}_${dateStr}.gpx"
+    }
+
     private fun escapeXml(input: String): String {
         return input
             .replace("&", "&amp;")
@@ -76,8 +90,46 @@ object GpxExporter {
         }
     }
 
+    private fun writeGpxFile(
+        context: Context,
+        session: RideSessionEntity,
+        points: List<TrackPointEntity>
+    ): File {
+        val gpxDir = File(context.cacheDir, GPX_DIR).apply { mkdirs() }
+        TripSummaryCardExporter.cleanupStaleFiles(gpxDir, STALE_MAX_AGE_MS)
+        val fileName = buildExportFileName(session)
+        val outFile = File(gpxDir, fileName)
+        try {
+            outFile.writeText(buildGpxXml(session, points), Charsets.UTF_8)
+        } catch (e: Exception) {
+            outFile.delete()
+            throw e
+        }
+        return outFile
+    }
+
+    private fun buildShareChooser(
+        context: Context,
+        session: RideSessionEntity,
+        file: File
+    ): Intent {
+        val uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/gpx+xml"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, session.title?.ifBlank { null } ?: file.nameWithoutExtension)
+            putExtra(Intent.EXTRA_TITLE, file.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(shareIntent, "Export GPX")
+    }
+
     /**
-     * Writes the GPX XML off the main thread using a unique temp file and returns a share chooser Intent.
+     * Writes the GPX XML off the main thread using a clean filename and returns a share chooser Intent.
      */
     suspend fun createShareIntent(
         context: Context,
@@ -86,31 +138,8 @@ object GpxExporter {
     ): Result<Intent> = withContext(Dispatchers.IO) {
         runCatching {
             val appContext = context.applicationContext
-            val gpxDir = File(appContext.cacheDir, GPX_DIR).apply { mkdirs() }
-            TripSummaryCardExporter.cleanupStaleFiles(gpxDir, STALE_MAX_AGE_MS)
-
-            val prefix = "aste_${session.transportMode.lowercase(Locale.US)}_trip_${session.id}_"
-            val outFile = File.createTempFile(prefix, ".gpx", gpxDir)
-            try {
-                outFile.writeText(buildGpxXml(session, points), Charsets.UTF_8)
-            } catch (e: Exception) {
-                outFile.delete()
-                throw e
-            }
-
-            val uri = FileProvider.getUriForFile(
-                appContext,
-                "${appContext.packageName}.fileprovider",
-                outFile
-            )
-
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/gpx+xml"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, session.title?.ifBlank { null } ?: "${session.transportMode} Trip GPX")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            Intent.createChooser(shareIntent, "Export GPX")
+            val outFile = writeGpxFile(appContext, session, points)
+            buildShareChooser(appContext, session, outFile)
         }
     }
 
@@ -123,30 +152,8 @@ object GpxExporter {
         points: List<TrackPointEntity>
     ): Result<Unit> {
         return runCatching {
-            val gpxDir = File(context.cacheDir, GPX_DIR).apply { mkdirs() }
-            TripSummaryCardExporter.cleanupStaleFiles(gpxDir, STALE_MAX_AGE_MS)
-            val prefix = "aste_${session.transportMode.lowercase(Locale.US)}_trip_${session.id}_"
-            val outFile = File.createTempFile(prefix, ".gpx", gpxDir)
-            try {
-                outFile.writeText(buildGpxXml(session, points), Charsets.UTF_8)
-            } catch (e: Exception) {
-                outFile.delete()
-                throw e
-            }
-
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                outFile
-            )
-
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/gpx+xml"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, session.title?.ifBlank { null } ?: "${session.transportMode} Trip GPX")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Export GPX"))
+            val outFile = writeGpxFile(context, session, points)
+            context.startActivity(buildShareChooser(context, session, outFile))
         }
     }
 }
