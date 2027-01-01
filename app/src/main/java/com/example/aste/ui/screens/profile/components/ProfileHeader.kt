@@ -1,9 +1,6 @@
 package com.example.aste.ui.screens.profile.components
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,15 +94,19 @@ internal fun ProfileAthleteHeader(
 ) {
     val avatarScale by animateFloatAsState(
         targetValue = if (animateIn) 1f else 0.78f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "avatarRingScale"
     )
+    var badgeVisible by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(animateIn) {
+        if (animateIn) {
+            kotlinx.coroutines.delay(180L)
+            badgeVisible = true
+        }
+    }
     val badgeScale by animateFloatAsState(
-        targetValue = if (animateIn) 1f else 0f,
-        animationSpec = tween(durationMillis = 360, delayMillis = 180, easing = ProfileEaseOutCubic),
+        targetValue = if (badgeVisible) 1f else 0f,
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "avatarStarScale"
     )
 
@@ -291,7 +293,7 @@ internal fun ProfileAthleteHeader(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
                     letterSpacing = 0.6.sp,
-                    color = Color(0xFF60A5FA),
+                    color = ProfilePalette.ProText,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }

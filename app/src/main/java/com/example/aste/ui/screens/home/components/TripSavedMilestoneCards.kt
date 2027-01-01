@@ -35,10 +35,17 @@ import androidx.compose.material.icons.filled.Terrain
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +54,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,10 +64,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.AchievementEntity
+import com.example.aste.ui.components.TrophyGlowLottie
 import com.example.aste.ui.theme.AstePalette
 import com.example.aste.utils.AchievementCategory
 import com.example.aste.utils.AchievementDefinition
 import com.example.aste.utils.PersonalRecordBadge
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -357,30 +367,53 @@ fun AchievementsMedalCarousel(
                 val visual = def?.let { resolveAchievementBadgeVisual(it) }
                     ?: AchievementBadgeVisual(0xFFA855F7.toInt(), entity.id, "trophy")
                 val accent = Color(visual.colorArgb)
+                var popped by remember(entity.id) { mutableStateOf(false) }
+                LaunchedEffect(entity.id) {
+                    delay(120L)
+                    popped = true
+                }
+                val medalScale by animateFloatAsState(
+                    targetValue = if (popped) 1f else 0.72f,
+                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                    label = "savedMedalPop_${entity.id}"
+                )
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .width(84.dp)
+                        .graphicsLayer {
+                            scaleX = medalScale
+                            scaleY = medalScale
+                        }
                         .semantics {
                             contentDescription = "${visual.label}: ${def?.description.orEmpty()}"
                         }
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = if (palette.isLight) 0.14f else 0.16f))
-                            .border(width = 2.dp, color = accent, shape = CircleShape),
+                        modifier = Modifier.size(72.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = iconForKey(visual.iconKey),
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(30.dp)
+                        TrophyGlowLottie(
+                            play = popped,
+                            modifier = Modifier.size(88.dp)
                         )
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(accent.copy(alpha = if (palette.isLight) 0.14f else 0.16f))
+                                .border(width = 2.dp, color = accent, shape = CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = iconForKey(visual.iconKey),
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = visual.label,
                         fontFamily = com.example.aste.ui.theme.PlusJakartaSansFontFamily,

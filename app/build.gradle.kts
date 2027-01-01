@@ -2,7 +2,6 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
@@ -16,7 +15,11 @@ val mapboxToken = localProperties.getProperty("MAPBOX_ACCESS_TOKEN") ?: ""
 
 android {
     namespace = "com.example.aste"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.example.aste"
@@ -40,25 +43,14 @@ android {
         }
     }
 
-    applicationVariants.all {
-        if (buildType.name == "debug") {
-            outputs.all {
-                (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = "Aste.apk"
-            }
-        }
-    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    kotlinOptions {
-        jvmTarget = "11"
-    }
     buildFeatures {
         compose = true
+        resValues = true
     }
-
-    // Kotlin 2.0.21 Compose Compiler enables Strong Skipping mode by default.
 
     ksp {
         arg("room.schemaLocation", "$projectDir/schemas")
@@ -66,9 +58,20 @@ android {
     }
 }
 
+base {
+    archivesName.set("Aste")
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
+}
+
 dependencies {
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -95,6 +98,11 @@ dependencies {
     // Haze Frosted Glass UI & Materials
     implementation(libs.haze)
     implementation(libs.haze.materials)
+
+    // Vico Charts, Konfetti Celebrations & Lottie Micro-Animations
+    implementation(libs.vico.compose.m3)
+    implementation(libs.konfetti.compose)
+    implementation(libs.lottie.compose)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

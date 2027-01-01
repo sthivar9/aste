@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,9 +52,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.aste.ui.components.FloatingChromePalette
 import com.example.aste.ui.screens.home.HomeAccentAmber
 import com.example.aste.ui.screens.home.HomeAccentRed
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.pressScale
 import com.example.aste.ui.theme.rememberPressInteractionSource
+import com.example.aste.ui.theme.rememberPressMorphShape
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatDuration
@@ -211,7 +212,8 @@ private fun LiveRecordingAltitudeText(
         text = "Alt $altText",
         fontSize = fontSizeSp.sp,
         color = palette.contentSecondary,
-        maxLines = 1
+        maxLines = 1,
+        softWrap = false
     )
 }
 
@@ -319,7 +321,7 @@ private fun RecordingStatusIndicator(
                 initialValue = 1f,
                 targetValue = 0.32f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = MotionTokens.DurationPulseHalfCycle, easing = MotionTokens.StandardEasing),
+                    animation = tween(durationMillis = 750),
                     repeatMode = RepeatMode.Reverse
                 ),
                 label = "recDotAlpha"
@@ -328,7 +330,7 @@ private fun RecordingStatusIndicator(
                 initialValue = 1f,
                 targetValue = 1.24f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = MotionTokens.DurationPulseHalfCycle, easing = MotionTokens.StandardEasing),
+                    animation = tween(durationMillis = 750),
                     repeatMode = RepeatMode.Reverse
                 ),
                 label = "recDotScale"
@@ -369,11 +371,16 @@ private fun PauseResumeActionPill(
     val spacerWidth: Dp = if (compact) 4.dp else 6.dp
     val verticalPadding: Dp = if (compact) 9.dp else 10.dp
     val interactionSource = rememberPressInteractionSource()
+    val pillShape = rememberPressMorphShape(
+        interactionSource = interactionSource,
+        restCornerRadius = if (compact) 18.dp else 20.dp,
+        pressedCornerRadius = 10.dp
+    )
 
     Box(
         modifier = modifier
             .pressScale(interactionSource)
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(pillShape)
             .background(background)
             .clickable(
                 interactionSource = interactionSource,
@@ -383,13 +390,15 @@ private fun PauseResumeActionPill(
             .let { if (compact) it.padding(horizontal = 14.dp, vertical = verticalPadding) else it.padding(vertical = verticalPadding) },
         contentAlignment = Alignment.Center
     ) {
+        val swapEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val swapSpatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
         AnimatedContent(
             targetState = isPaused,
             transitionSpec = {
-                (fadeIn(tween(MotionTokens.DurationDialogEnter)) +
-                    scaleIn(initialScale = 0.86f, animationSpec = tween(MotionTokens.DurationDialogEnter))) togetherWith
-                    (fadeOut(tween(MotionTokens.DurationQuick)) +
-                        scaleOut(targetScale = 0.86f, animationSpec = tween(MotionTokens.DurationQuick)))
+                (fadeIn(swapEffects) +
+                    scaleIn(initialScale = 0.86f, animationSpec = swapSpatial)) togetherWith
+                    (fadeOut(swapEffects) +
+                        scaleOut(targetScale = 0.86f, animationSpec = swapSpatial))
             },
             label = "pauseResumeSwap"
         ) { paused ->
@@ -431,11 +440,16 @@ private fun HudActionPill(
     val spacerWidth: Dp = if (compact) 4.dp else 6.dp
     val verticalPadding: Dp = if (compact) 9.dp else 10.dp
     val interactionSource = rememberPressInteractionSource()
+    val pillShape = rememberPressMorphShape(
+        interactionSource = interactionSource,
+        restCornerRadius = if (compact) 18.dp else 20.dp,
+        pressedCornerRadius = 10.dp
+    )
 
     Row(
         modifier = modifier
             .pressScale(interactionSource)
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(pillShape)
             .background(background)
             .clickable(
                 interactionSource = interactionSource,

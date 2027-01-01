@@ -2,7 +2,6 @@ package com.example.aste.ui.screens.home.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +33,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,7 +45,6 @@ import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.screens.home.HomeAccentAmber
 import com.example.aste.ui.screens.home.HomeAccentGreen
 import com.example.aste.ui.screens.home.HomeAccentRed
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.viewmodel.LocationViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
@@ -78,7 +78,7 @@ internal fun GpsStatusPill(
             GpsSignalQuality.WEAK -> HomeAccentAmber
             GpsSignalQuality.LOST -> HomeAccentRed
         },
-        animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "gpsDotColor"
     )
     val label = when {
@@ -128,16 +128,17 @@ internal fun ModeChipSelector(
     palette: FloatingChromePalette,
     glassModifier: Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     val safeIndex = selectedIndex.coerceIn(0, TransportModeItems.lastIndex)
     // GPU-only sliding pill highlight: animated offset is read strictly inside graphicsLayer
     val animatedIndexState = animateFloatAsState(
         targetValue = safeIndex.toFloat(),
-        animationSpec = MotionTokens.snappySpring(),
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "modeChipSlide"
     )
     val disabledAlphaState = animateFloatAsState(
         targetValue = if (enabled) 1f else 0.7f,
-        animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+        animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "modeChipAlpha"
     )
 
@@ -170,7 +171,7 @@ internal fun ModeChipSelector(
                 val selected = index == safeIndex
                 val tint by animateColorAsState(
                     targetValue = if (selected) palette.contentPrimary else palette.contentSecondary,
-                    animationSpec = tween(durationMillis = MotionTokens.DurationDialogEnter),
+                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
                     label = "modeIconTint_$index"
                 )
                 val interactionSource = remember { MutableInteractionSource() }
@@ -183,7 +184,12 @@ internal fun ModeChipSelector(
                             enabled = enabled,
                             interactionSource = interactionSource,
                             indication = null
-                        ) { onSelect(index) },
+                        ) {
+                            if (index != safeIndex) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            onSelect(index)
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

@@ -1,7 +1,6 @@
 package com.example.aste.ui.screens.profile
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,8 +16,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,16 +36,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.ui.screens.profile.components.EditNameDialog
+import com.example.aste.ui.screens.profile.components.LocalProfileColors
 import com.example.aste.ui.screens.profile.components.ProfileAchievementsRow
 import com.example.aste.ui.screens.profile.components.ProfileActivityBreakdown
 import com.example.aste.ui.screens.profile.components.ProfileAthleteHeader
 import com.example.aste.ui.screens.profile.components.ProfileDistanceTrendChart
-import com.example.aste.ui.screens.profile.components.ProfileEaseOutCubic
 import com.example.aste.ui.screens.profile.components.ProfileFilterBar
 import com.example.aste.ui.screens.profile.components.ProfilePalette
 import com.example.aste.ui.screens.profile.components.ProfilePersonalStatsGrid
 import com.example.aste.ui.screens.profile.components.ProfileStaggeredSection
 import com.example.aste.ui.screens.profile.components.ProfileTopBar
+import com.example.aste.ui.screens.profile.components.profileColorsFor
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.ProfileActivityScope
@@ -58,11 +59,13 @@ fun ProfileScreen(
     onTripSelected: (RideSessionEntity) -> Unit = {},
     onTripOriginChanged: (Offset) -> Unit = {},
     onStartTripClick: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onOpenSettings: () -> Unit = {},
+    isLightTheme: Boolean = false
 ) {
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val achievements by viewModel.achievements.collectAsStateWithLifecycle()
     val profileName by viewModel.profileName.collectAsStateWithLifecycle()
+    val colors = remember(isLightTheme) { profileColorsFor(isLightTheme) }
 
     var timeFilterName by rememberSaveable { mutableStateOf(ProfileTimeFilter.ALL.name) }
     var scopeName by rememberSaveable { mutableStateOf(ProfileActivityScope.ALL.name) }
@@ -74,7 +77,7 @@ fun ProfileScreen(
 
     val countUpFraction by animateFloatAsState(
         targetValue = if (hasEntered) 1f else 0f,
-        animationSpec = tween(durationMillis = 760, delayMillis = 100, easing = ProfileEaseOutCubic),
+        animationSpec = MaterialTheme.motionScheme.slowEffectsSpec(),
         label = "profileCountUp"
     )
 
@@ -89,153 +92,157 @@ fun ProfileScreen(
         ProfileStatsAggregator.compute(sessions, timeFilter, activityScope)
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(ProfilePalette.Background)
-    ) {
-        Column(
-            modifier = Modifier
+    CompositionLocalProvider(LocalProfileColors provides colors) {
+        Box(
+            modifier = modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .background(colors.Background)
         ) {
-            ProfileTopBar(onOpenSettings = onOpenSettings)
-
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
             ) {
-                // 1. Athlete Header
-                ProfileStaggeredSection(
-                    visible = hasEntered,
-                    delayMillis = 0,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)
+                ProfileTopBar(onOpenSettings = onOpenSettings)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding(),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    ProfileAthleteHeader(
-                        profileName = profileName,
-                        totalTrips = sessions.size,
-                        athleteLevel = dashboard.athleteLevel,
-                        allTimeDistanceMeters = dashboard.allTimeDistanceMeters,
-                        allTimeDurationSeconds = dashboard.allTimeDurationSeconds,
-                        animateIn = hasEntered,
-                        countUpFraction = countUpFraction,
-                        onEditName = { showEditNameDialog = true }
-                    )
-                }
-
-                if (sessions.isEmpty()) {
-                    ProfileEmptyState(
-                        onStartTripClick = onStartTripClick,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    )
-                } else {
-                    // 2. Time & Mode Filter Bar
+                    // 1. Athlete Header
                     ProfileStaggeredSection(
                         visible = hasEntered,
-                        delayMillis = 60,
-                        modifier = Modifier.padding(horizontal = 20.dp)
+                        delayMillis = 0,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp)
                     ) {
-                        ProfileFilterBar(
-                            selectedTimeFilter = timeFilter,
-                            selectedScope = activityScope,
-                            onTimeFilterSelected = { filter -> timeFilterName = filter.name },
-                            onToggleActiveScope = {
-                                scopeName = if (activityScope == ProfileActivityScope.ACTIVE) {
-                                    ProfileActivityScope.ALL.name
-                                } else {
-                                    ProfileActivityScope.ACTIVE.name
-                                }
-                            }
-                        )
-                    }
-
-                    // 3. Distance Trend Chart (frameless smooth bezier)
-                    ProfileStaggeredSection(
-                        visible = hasEntered,
-                        delayMillis = 120,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    ) {
-                        ProfileDistanceTrendChart(
-                            bars = dashboard.weeklyBars,
+                        ProfileAthleteHeader(
+                            profileName = profileName,
+                            totalTrips = sessions.size,
+                            athleteLevel = dashboard.athleteLevel,
+                            allTimeDistanceMeters = dashboard.allTimeDistanceMeters,
+                            allTimeDurationSeconds = dashboard.allTimeDurationSeconds,
                             animateIn = hasEntered,
-                            countUpFraction = countUpFraction
-                        )
-                    }
-
-                    SectionHairline()
-
-                    // 4. 3-Column Activity Breakdown (Biking | Walking | Driving)
-                    ProfileStaggeredSection(
-                        visible = hasEntered,
-                        delayMillis = 180,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    ) {
-                        ProfileActivityBreakdown(
-                            breakdown = dashboard.modeBreakdown,
-                            countUpFraction = countUpFraction
-                        )
-                    }
-
-                    SectionHairline()
-
-                    // 5. 2x2 Personal Stats Grid
-                    ProfileStaggeredSection(
-                        visible = hasEntered,
-                        delayMillis = 240,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                    ) {
-                        ProfilePersonalStatsGrid(
-                            records = dashboard.records,
-                            avgSpeedKmH = dashboard.avgSpeedKmH,
-                            bestMaxSpeedKmH = dashboard.bestMaxSpeedKmH,
                             countUpFraction = countUpFraction,
-                            onTripSelected = onTripSelected,
-                            onOriginCaptured = onTripOriginChanged
+                            onEditName = { showEditNameDialog = true }
                         )
                     }
 
-                    SectionHairline()
-
-                    // 6. Achievements Horizontal Row (full-bleed horizontal scroll)
-                    ProfileStaggeredSection(
-                        visible = hasEntered,
-                        delayMillis = 300
-                    ) {
-                        ProfileAchievementsRow(
-                            achievements = achievements,
-                            animateIn = hasEntered
+                    if (sessions.isEmpty()) {
+                        ProfileEmptyState(
+                            onStartTripClick = onStartTripClick,
+                            modifier = Modifier.padding(horizontal = 20.dp)
                         )
+                    } else {
+                        // 2. Time & Mode Filter Bar
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 60,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            ProfileFilterBar(
+                                selectedTimeFilter = timeFilter,
+                                selectedScope = activityScope,
+                                onTimeFilterSelected = { filter -> timeFilterName = filter.name },
+                                onToggleActiveScope = {
+                                    scopeName = if (activityScope == ProfileActivityScope.ACTIVE) {
+                                        ProfileActivityScope.ALL.name
+                                    } else {
+                                        ProfileActivityScope.ACTIVE.name
+                                    }
+                                }
+                            )
+                        }
+
+                        // 3. Distance Trend Chart (Vico cubic bezier)
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 120,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            ProfileDistanceTrendChart(
+                                bars = dashboard.weeklyBars,
+                                animateIn = hasEntered,
+                                countUpFraction = countUpFraction
+                            )
+                        }
+
+                        // 4. 3-Column Activity Breakdown (hairline grouped inside staggered alpha)
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 180,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                SectionHairline()
+                                ProfileActivityBreakdown(
+                                    breakdown = dashboard.modeBreakdown,
+                                    countUpFraction = countUpFraction
+                                )
+                            }
+                        }
+
+                        // 5. 2x2 Personal Stats Grid (hairline grouped inside staggered alpha)
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 240,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                SectionHairline()
+                                ProfilePersonalStatsGrid(
+                                    records = dashboard.records,
+                                    avgSpeedKmH = dashboard.avgSpeedKmH,
+                                    bestMaxSpeedKmH = dashboard.bestMaxSpeedKmH,
+                                    countUpFraction = countUpFraction,
+                                    onTripSelected = onTripSelected,
+                                    onOriginCaptured = onTripOriginChanged
+                                )
+                            }
+                        }
+
+                        // 6. Achievements Horizontal Row (full-bleed horizontal scroll)
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 300
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                SectionHairline(modifier = Modifier.padding(horizontal = 20.dp))
+                                ProfileAchievementsRow(
+                                    achievements = achievements,
+                                    animateIn = hasEntered
+                                )
+                            }
+                        }
                     }
+
+                    // Generous clearance above the floating bottom navigation bar
+                    Spacer(modifier = Modifier.height(112.dp))
                 }
-
-                // Generous clearance above the floating bottom navigation bar
-                Spacer(modifier = Modifier.height(112.dp))
             }
         }
-    }
 
-    if (showEditNameDialog) {
-        EditNameDialog(
-            currentName = profileName,
-            onDismiss = { showEditNameDialog = false },
-            onSave = { newName ->
-                viewModel.updateProfileName(newName)
-                showEditNameDialog = false
-            }
-        )
+        if (showEditNameDialog) {
+            EditNameDialog(
+                currentName = profileName,
+                onDismiss = { showEditNameDialog = false },
+                onSave = { newName ->
+                    viewModel.updateProfileName(newName)
+                    showEditNameDialog = false
+                }
+            )
+        }
     }
 }
 
 @Composable
-private fun SectionHairline() {
+private fun SectionHairline(modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
             .height(1.dp)
             .background(ProfilePalette.Hairline)
     )
@@ -274,7 +281,7 @@ private fun ProfileEmptyState(
             Text(
                 text = "Start a Trip",
                 fontFamily = PlusJakartaSansFontFamily,
-                color = Color(0xFF071A10),
+                color = ProfilePalette.OnGreenButton,
                 fontWeight = FontWeight.Bold
             )
         }

@@ -1,8 +1,6 @@
 package com.example.aste.ui.screens.profile.components
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.AchievementEntity
+import com.example.aste.ui.components.TrophyGlowLottie
 import com.example.aste.ui.screens.home.components.resolveAchievementBadgeVisual
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.AchievementDefinition
@@ -139,7 +138,19 @@ internal fun ProfileAchievementsRow(
             ) { index, def ->
                 val isUnlocked = def.id in unlockedIds
                 val visual = resolveAchievementBadgeVisual(def)
-                val accent = Color(visual.colorArgb)
+                val colors = ProfilePalette
+                val accent = remember(visual.colorArgb, colors.isLight) {
+                    if (!colors.isLight) Color(visual.colorArgb)
+                    else when (visual.colorArgb) {
+                        0xFF22D3EE.toInt(), 0xFF38BDF8.toInt() -> colors.Cyan
+                        0xFF10B981.toInt(), 0xFF34D399.toInt() -> colors.Green
+                        0xFFFF8A2B.toInt(), 0xFFFB923C.toInt(), 0xFFF59E0B.toInt() -> colors.Orange
+                        0xFFA855F7.toInt(), 0xFFA78BFA.toInt() -> colors.Purple
+                        0xFFFBBF24.toInt(), 0xFFFACC15.toInt() -> colors.Gold
+                        0xFF3B82F6.toInt(), 0xFF60A5FA.toInt() -> colors.Blue
+                        else -> Color(visual.colorArgb)
+                    }
+                }
 
                 // Gentle staggered pop-in for unlocked circles
                 var popped by remember(animateIn, def.id) { mutableStateOf(!isUnlocked && animateIn) }
@@ -153,10 +164,7 @@ internal fun ProfileAchievementsRow(
                 }
                 val scale by animateFloatAsState(
                     targetValue = if (popped) 1f else 0.72f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
+                    animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "badgePop_${def.id}"
                 )
 
@@ -181,6 +189,13 @@ internal fun ProfileAchievementsRow(
                         contentAlignment = Alignment.Center
                     ) {
                         if (isUnlocked) {
+                            // Subtle Lottie sparkle behind top 3 unlocked badges (keeps 120Hz scroll light)
+                            if (index < 3) {
+                                TrophyGlowLottie(
+                                    play = popped,
+                                    modifier = Modifier.size(72.dp)
+                                )
+                            }
                             // Subtle outer glow ring
                             Box(
                                 modifier = Modifier
@@ -188,8 +203,8 @@ internal fun ProfileAchievementsRow(
                                     .background(
                                         Brush.radialGradient(
                                             colors = listOf(
-                                                accent.copy(alpha = 0.28f),
-                                                accent.copy(alpha = 0.08f),
+                                                accent.copy(alpha = if (colors.isLight) 0.20f else 0.28f),
+                                                accent.copy(alpha = 0.06f),
                                                 Color.Transparent
                                             )
                                         ),
@@ -200,7 +215,7 @@ internal fun ProfileAchievementsRow(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
-                                    .background(accent.copy(alpha = 0.14f))
+                                    .background(accent.copy(alpha = if (colors.isLight) 0.10f else 0.14f))
                                     .border(2.dp, accent, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -212,19 +227,19 @@ internal fun ProfileAchievementsRow(
                                 )
                             }
                         } else {
-                            // Dimmed locked slate ring + bottom-right lock badge
+                            // Dimmed locked slate/cool-grey ring + bottom-right lock badge
                             Box(
                                 modifier = Modifier
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .background(ProfilePalette.Surface)
-                                    .border(1.5.dp, Color(0xFF28313E), CircleShape),
+                                    .border(1.5.dp, ProfilePalette.LockedRing, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = profileAchievementIcon(visual.iconKey),
                                     contentDescription = null,
-                                    tint = ProfilePalette.TextMuted.copy(alpha = 0.55f),
+                                    tint = ProfilePalette.TextMuted.copy(alpha = if (colors.isLight) 0.85f else 0.55f),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }

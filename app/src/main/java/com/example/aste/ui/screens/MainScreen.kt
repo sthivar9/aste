@@ -1,18 +1,12 @@
 package com.example.aste.ui.screens
 
-import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import com.example.aste.ui.theme.MotionTokens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -63,6 +57,7 @@ import com.example.aste.ui.screens.history.TripAnalyticsScreen
 import com.example.aste.ui.screens.home.HomeScreen
 import com.example.aste.ui.screens.profile.ProfileScreen
 import com.example.aste.ui.theme.AsteTheme
+import com.example.aste.ui.theme.findActivity
 import com.example.aste.ui.viewmodel.LocationViewModel
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
@@ -73,7 +68,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun MainScreen(
     modifier: Modifier = Modifier,
-    viewModel: LocationViewModel = viewModel()
+    viewModel: LocationViewModel = viewModel(),
+    onLightThemeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val trackingSettings by viewModel.trackingSettingsState.collectAsStateWithLifecycle()
@@ -90,17 +86,25 @@ fun MainScreen(
     }
     var isTrackingSettingsOpen by remember { mutableStateOf(false) }
     var selectedTransportMode by rememberSaveable { mutableIntStateOf(0) } // 0: Walk, 1: Bike, 2: Car
-    var isHomeLightMap by remember { mutableStateOf(false) }
-    var homeMapStyleUri by remember { mutableStateOf(com.mapbox.maps.Style.DARK) }
+    var isHomeLightMap by rememberSaveable { mutableStateOf(false) }
+    var homeMapStyleUri by rememberSaveable { mutableStateOf(com.mapbox.maps.Style.DARK) }
 
-    val useLightChrome = selectedAnalyticsSession == null &&
-        selectedItem == BottomNavItem.HOME &&
-        isHomeLightMap
+    LaunchedEffect(isHomeLightMap) {
+        onLightThemeChanged(isHomeLightMap)
+    }
+
+    // Keep floating chrome (bottom navbar, glass menus) & system bars consistent across
+    // Home, Trips, Profile, and Trip Analysis whenever Light Mode is active.
+    val useLightChrome = isHomeLightMap
 
     val view = LocalView.current
-    SideEffect {
-        val window = (view.context as? Activity)?.window ?: return@SideEffect
-        WindowInsetsControllerCompat(window, view).isAppearanceLightStatusBars = useLightChrome
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowInsetsControllerCompat(window, view)
+            controller.isAppearanceLightStatusBars = useLightChrome
+            controller.isAppearanceLightNavigationBars = useLightChrome
+        }
     }
 
     val hazeState = remember { HazeState() }
@@ -126,6 +130,7 @@ fun MainScreen(
     var transitionDirection by remember { mutableIntStateOf(1) }
     val transitionProgress = remember { Animatable(1f) }
 
+    val tabSlideSpec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     LaunchedEffect(selectedItem) {
         val current = BottomNavItem.entries.firstOrNull { it.name == activeTabName } ?: BottomNavItem.HOME
         if (selectedItem != current) {
@@ -135,7 +140,7 @@ fun MainScreen(
             transitionProgress.snapTo(0f)
             transitionProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = tabSlideSpec
             )
             outgoingTabName = null
         }
@@ -147,7 +152,7 @@ fun MainScreen(
     val outgoingTab = remember(outgoingTabName) {
         outgoingTabName?.let { name -> BottomNavItem.entries.firstOrNull { it.name == name } }
     }
-    val mainBgColor = Color(0xFF0D1117)
+    val mainBgColor = MaterialTheme.colorScheme.background
 
     Box(
         modifier = modifier
@@ -300,7 +305,8 @@ fun MainScreen(
                                     onTripSelected = { session -> selectedAnalyticsSessionId = session.id },
                                     onTripOriginChanged = updateAnalyticsOrigin,
                                     onStartTripClick = { selectedItemName = BottomNavItem.HOME.name },
-                                    onOpenSettings = { isTrackingSettingsOpen = true }
+                                    onOpenSettings = { isTrackingSettingsOpen = true },
+                                    isLightTheme = isHomeLightMap
                                 )
                                 BottomNavItem.HOME -> {}
                             }
@@ -314,8 +320,8 @@ fun MainScreen(
         val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
         AnimatedVisibility(
             visible = !isShowingAnalytics,
-            enter = fadeIn(animationSpec = tween(320)),
-            exit = fadeOut(animationSpec = tween(260)),
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             SnackbarHost(
@@ -328,9 +334,9 @@ fun MainScreen(
             ) { data ->
                 Snackbar(
                     snackbarData = data,
-                    containerColor = Color(0xFF1F2333),
-                    contentColor = Color.White,
-                    actionColor = Color(0xFF00E676),
+                    containerColor = if (isHomeLightMap) MaterialTheme.colorScheme.surface else Color(0xFF1F2333),
+                    contentColor = if (isHomeLightMap) MaterialTheme.colorScheme.onSurface else Color.White,
+                    actionColor = if (isHomeLightMap) Color(0xFF059669) else Color(0xFF00E676),
                     shape = RoundedCornerShape(16.dp)
                 )
             }
@@ -339,8 +345,8 @@ fun MainScreen(
         // Floating Liquid Glass Bottom Navigation Bar
         AnimatedVisibility(
             visible = !isShowingAnalytics,
-            enter = fadeIn(animationSpec = tween(320)),
-            exit = fadeOut(animationSpec = tween(260)),
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             AppNavigationBar(
@@ -351,19 +357,17 @@ fun MainScreen(
             )
         }
 
-        // Standalone full-screen Trip Analytics view: Scale + Fade (Shared Axis Z) from tapped tile
+        // Standalone full-screen Trip Analytics view: opaque vertical slide-up entrance & slide-down exit
         AnimatedVisibility(
             visible = isShowingAnalytics,
-            enter = scaleIn(
-                initialScale = 0.80f,
-                transformOrigin = analyticsTransformOrigin,
-                animationSpec = tween(durationMillis = 460, easing = FastOutSlowInEasing)
-            ) + fadeIn(animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)),
-            exit = scaleOut(
-                targetScale = 0.82f,
-                transformOrigin = analyticsTransformOrigin,
-                animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing)
-            ) + fadeOut(animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing))
+            enter = slideInVertically(
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+                initialOffsetY = { it / 5 }
+            ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = slideOutVertically(
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
+                targetOffsetY = { it / 5 }
+            ) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             val session = selectedAnalyticsSession ?: lastAnalyticsSession
             if (session != null) {
@@ -371,7 +375,8 @@ fun MainScreen(
                     session = session,
                     viewModel = viewModel,
                     onBack = { selectedAnalyticsSessionId = null },
-                    onDeleted = { selectedAnalyticsSessionId = null }
+                    onDeleted = { selectedAnalyticsSessionId = null },
+                    isLightTheme = isHomeLightMap
                 )
             }
         }
@@ -389,13 +394,13 @@ fun MainScreen(
         AnimatedVisibility(
             visible = isShowingTripSaved,
             enter = slideInVertically(
-                animationSpec = tween(durationMillis = MotionTokens.DurationScreenEnter, easing = MotionTokens.StandardEasing),
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
                 initialOffsetY = { it / 5 }
-            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = MotionTokens.StandardEasing)),
+            ) + fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             exit = slideOutVertically(
-                animationSpec = tween(durationMillis = MotionTokens.DurationScreenExit, easing = MotionTokens.StandardEasing),
+                animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
                 targetOffsetY = { it / 5 }
-            ) + fadeOut(animationSpec = tween(durationMillis = 180, easing = MotionTokens.StandardEasing))
+            ) + fadeOut(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec())
         ) {
             val renderedTripSavedState = if (isShowingTripSaved) tripSavedState else lastTripSavedState
             if (renderedTripSavedState !is LocationViewModel.TripSavedUiState.Hidden) {

@@ -45,4 +45,10 @@ class GpxExporterTest {
         assertTrue(xml.contains("</trkseg>"))
         assertFalse(xml.contains("<trkpt"))
     }
+
+    @Test
+    fun `builds clean lowercase GPX filename`() {
+        val name = GpxExporter.buildExportFileName(session())
+        assertTrue("Unexpected filename: $name", name.matches(Regex("^aste_walk_\\d{4}-\\d{2}-\\d{2}\\.gpx$")))
+    }
 }

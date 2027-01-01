@@ -165,11 +165,15 @@ internal fun AltitudeCircleBadge(
         ) {
             Text(
                 text = "${altitudeMeters.toInt()}",
-                fontSize = if (size <= 40.dp) 11.sp else 13.sp,
-                lineHeight = if (size <= 40.dp) 12.sp else 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.contentPrimary,
-                maxLines = 1
+                style = androidx.compose.ui.text.TextStyle(
+                    fontSize = if (size <= 40.dp) 11.sp else 12.5.sp,
+                    lineHeight = if (size <= 40.dp) 12.sp else 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.contentPrimary,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                softWrap = false
             )
             Text(
                 text = "m",
@@ -177,7 +181,8 @@ internal fun AltitudeCircleBadge(
                 lineHeight = if (size <= 40.dp) 9.sp else 10.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.contentSecondary,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

@@ -690,6 +690,32 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         return result
     }
 
+    suspend fun exportSummaryCardForSession(
+        session: RideSessionEntity,
+        trackPoints: List<TrackPointEntity>,
+        isLight: Boolean,
+        mapStyleUri: String = if (isLight) com.mapbox.maps.Style.LIGHT else com.mapbox.maps.Style.DARK
+    ): Result<Intent> {
+        val title = session.title?.takeIf { it.isNotBlank() }
+            ?: com.example.aste.utils.TripSummaryTitleGenerator.generateDefaultTitle(
+                transportMode = session.transportMode,
+                startTimeMillis = session.startTimeMillis
+            )
+        return tripExportUseCase.exportSummaryCardPng(
+            session = session,
+            title = title,
+            isLight = isLight,
+            prCount = if (session.isPersonalRecord) 1 else 0,
+            achievementCount = 0,
+            trackPoints = trackPoints,
+            currentStreakDays = 0,
+            longestStreakDays = 0,
+            isFirstInMode = false,
+            unlockedAchievements = emptyList(),
+            mapStyleUri = mapStyleUri
+        )
+    }
+
     private fun updateExportState(sessionId: Long, result: Result<Intent>) {
         val latest = _tripSavedState.value as? TripSavedUiState.Ready ?: return
         if (latest.result.session.id != sessionId) return

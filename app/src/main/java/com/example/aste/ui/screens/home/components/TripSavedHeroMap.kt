@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.PointF
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aste.data.db.entity.TrackPointEntity
 import com.example.aste.ui.theme.AstePalette
-import com.example.aste.ui.theme.MotionTokens
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.utils.GeoJsonRouteParser
 import com.mapbox.maps.EdgeInsets
@@ -83,10 +82,7 @@ fun TripSavedHeroMap(
 
     val countUpFraction by animateFloatAsState(
         targetValue = if (countUpStarted || distanceMeters <= 0.0) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = MotionTokens.DurationCountUp,
-            easing = MotionTokens.EaseOutCubic
-        ),
+        animationSpec = MaterialTheme.motionScheme.slowEffectsSpec(),
         label = "heroDistanceCountUp"
     )
 
@@ -123,8 +119,14 @@ fun TripSavedHeroMap(
 
     val displayedDistanceMeters = if (distanceMeters > 0.0) distanceMeters * countUpFraction else 0.0
     val heroDistance = TripSavedRouteRenderer.formatHeroDistance(displayedDistanceMeters)
-    val completedPillColor = remember(transportMode, palette.modeAccent) {
-        if (transportMode == "Bike") Color(0xFFFF6D2C) else palette.modeAccent
+    val completedPillColor = remember(transportMode, palette.modeAccent, palette.isLight) {
+        when {
+            palette.isLight && transportMode == "Bike" -> Color(0xFFEA580C)
+            palette.isLight && transportMode == "Car" -> Color(0xFF2563EB)
+            palette.isLight -> Color(0xFF059669)
+            transportMode == "Bike" -> Color(0xFFFF6D2C)
+            else -> palette.modeAccent
+        }
     }
 
     Box(
@@ -147,7 +149,7 @@ fun TripSavedHeroMap(
         // Real Mapbox static snapshot fades in seamlessly when ready
         AnimatedVisibility(
             visible = snapshotBitmap != null,
-            enter = fadeIn(animationSpec = tween(durationMillis = 320)),
+            enter = fadeIn(animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.fillMaxSize()
         ) {
             snapshotBitmap?.let { bmp ->

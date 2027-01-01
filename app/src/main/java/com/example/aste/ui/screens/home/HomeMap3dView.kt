@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -427,7 +426,7 @@ fun Map3dToggleButton(
     val description = if (is3dEnabled) "Switch map to 2D view" else "Switch map to 3D view"
     val fillColor by animateColorAsState(
         targetValue = if (is3dEnabled) palette.activePill else Color.Transparent,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "map3dFillColor"
     )
 
@@ -448,11 +447,13 @@ fun Map3dToggleButton(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center
     ) {
+        val labelEffects = androidx.compose.material3.MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val labelSpatial = androidx.compose.material3.MaterialTheme.motionScheme.fastSpatialSpec<Float>()
         AnimatedContent(
             targetState = label,
             transitionSpec = {
-                (fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180))) togetherWith
-                    (fadeOut(tween(140)) + scaleOut(targetScale = 0.85f, animationSpec = tween(140)))
+                (fadeIn(labelEffects) + scaleIn(initialScale = 0.85f, animationSpec = labelSpatial)) togetherWith
+                    (fadeOut(labelEffects) + scaleOut(targetScale = 0.85f, animationSpec = labelSpatial))
             },
             label = "map3dLabel"
         ) { currentLabel ->

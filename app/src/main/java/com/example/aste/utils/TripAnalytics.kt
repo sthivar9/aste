@@ -19,7 +19,8 @@ data class SpeedRange(
     val minKmH: Double,
     val midKmH: Double,
     val maxKmH: Double,
-    val isDerivedFromPosition: Boolean
+    val isDerivedFromPosition: Boolean,
+    val actualMaxKmH: Double = maxKmH
 )
 
 data class SpeedDistribution(
@@ -61,7 +62,10 @@ data class ReplaySample(
     val altitudeMeters: Double,
     val distanceMeters: Double,
     val elapsedSeconds: Long,
-    val nearestIndex: Int
+    val nearestIndex: Int,
+    val elapsedMillis: Long = elapsedSeconds * 1000L,
+    val segmentIndex: Int = nearestIndex,
+    val bearingDegrees: Double? = null
 )
 
 data class AccelerationStats(
@@ -167,7 +171,8 @@ object TripAnalytics {
             minKmH = minVal,
             midKmH = midVal,
             maxKmH = maxVal,
-            isDerivedFromPosition = isDerivedFromPosition
+            isDerivedFromPosition = isDerivedFromPosition,
+            actualMaxKmH = speeds.last()
         )
     }
 
@@ -481,13 +486,116 @@ object TripAnalytics {
             highlights.add(
                 TripHighlight(
                     title = "Stopped",
-                    value = formatDuration(movingStats.stoppedSeconds),
+                    value = formatCompactDuration(movingStats.stoppedSeconds),
                     targetIndex = null
                 )
             )
         }
 
         return highlights
+    }
+
+    /**
+     * Smoothly interpolates a [ReplaySample] at exact elapsed trip time [elapsedMs]
+     * relative to `points.first().point.timestampMillis`. Uses true millisecond GPS
+     * timestamps for frame-accurate real-time playback and holds [lastValidBearing]
+     * when stationary or moving very slowly (`< 1.5 km/h`).
+     */
+    fun sampleAtElapsedMs(
+        points: List<EnrichedTrackPoint>,
+        elapsedMs: Long,
+        lastValidBearing: Double? = null
+    ): ReplaySample? {
+        if (points.isEmpty()) return null
+        val startMs = points.first().point.timestampMillis
+        if (points.size == 1) {
+            val first = points.first()
+            return ReplaySample(
+                latitude = first.point.latitude,
+                longitude = first.point.longitude,
+                speedKmH = first.effectiveSpeedKmH,
+                altitudeMeters = first.point.altitudeMeters,
+                distanceMeters = first.cumulativeDistanceMeters,
+                elapsedSeconds = 0L,
+                nearestIndex = first.index,
+                elapsedMillis = 0L,
+                segmentIndex = 0,
+                bearingDegrees = lastValidBearing
+            )
+        }
+
+        val totalMs = (points.last().point.timestampMillis - startMs).coerceAtLeast(0L)
+        val clampedMs = elapsedMs.coerceIn(0L, totalMs)
+
+        if (clampedMs <= 0L) {
+            val first = points.first()
+            val second = points[1]
+            val segDist = TripStatsCalculator.haversineDistanceMeters(
+                first.point.latitude, first.point.longitude,
+                second.point.latitude, second.point.longitude
+            )
+            val initBearing = if (segDist >= 2.0) {
+                computeBearingDegrees(
+                    first.point.latitude, first.point.longitude,
+                    second.point.latitude, second.point.longitude
+                )
+            } else {
+                lastValidBearing
+            }
+            return ReplaySample(
+                latitude = first.point.latitude,
+                longitude = first.point.longitude,
+                speedKmH = first.effectiveSpeedKmH,
+                altitudeMeters = first.point.altitudeMeters,
+                distanceMeters = first.cumulativeDistanceMeters,
+                elapsedSeconds = 0L,
+                nearestIndex = first.index,
+                elapsedMillis = 0L,
+                segmentIndex = 0,
+                bearingDegrees = initBearing
+            )
+        }
+
+        if (totalMs > 0L && clampedMs >= totalMs) {
+            val last = points.last()
+            return ReplaySample(
+                latitude = last.point.latitude,
+                longitude = last.point.longitude,
+                speedKmH = last.effectiveSpeedKmH,
+                altitudeMeters = last.point.altitudeMeters,
+                distanceMeters = last.cumulativeDistanceMeters,
+                elapsedSeconds = (totalMs / 1000L),
+                nearestIndex = last.index,
+                elapsedMillis = totalMs,
+                segmentIndex = (points.lastIndex - 1).coerceAtLeast(0),
+                bearingDegrees = lastValidBearing
+            )
+        }
+
+        // Binary search for bracketing segment (p0, p1) where t(p0) <= targetTs <= t(p1)
+        val targetTs = startMs + clampedMs
+        var lo = 0
+        var hi = points.lastIndex - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val tMid = points[mid].point.timestampMillis
+            val tNext = points[mid + 1].point.timestampMillis
+            when {
+                targetTs < tMid -> hi = mid - 1
+                targetTs > tNext -> lo = mid + 1
+                else -> {
+                    lo = mid
+                    break
+                }
+            }
+        }
+        val segIdx = lo.coerceIn(0, points.lastIndex - 1)
+        val a = points[segIdx]
+        val b = points[segIdx + 1]
+        val segDurMs = (b.point.timestampMillis - a.point.timestampMillis).toDouble()
+        val t = if (segDurMs > 0.0) ((targetTs - a.point.timestampMillis) / segDurMs).coerceIn(0.0, 1.0) else 0.0
+
+        return interpolateSample(a, b, t, segIdx, clampedMs, lastValidBearing)
     }
 
     /**
@@ -499,64 +607,50 @@ object TripAnalytics {
     ): ReplaySample? {
         if (points.isEmpty()) return null
         val p = progress.coerceIn(0f, 1f).toDouble()
-        if (points.size == 1 || p <= 0.0) {
-            val first = points.first()
-            return ReplaySample(
-                latitude = first.point.latitude,
-                longitude = first.point.longitude,
-                speedKmH = first.effectiveSpeedKmH,
-                altitudeMeters = first.point.altitudeMeters,
-                distanceMeters = first.cumulativeDistanceMeters,
-                elapsedSeconds = first.elapsedSeconds,
-                nearestIndex = first.index
-            )
+        val startMs = points.first().point.timestampMillis
+        val totalMs = (points.last().point.timestampMillis - startMs).coerceAtLeast(0L)
+        if (totalMs > 0L) {
+            return sampleAtElapsedMs(points, (p * totalMs).toLong())
         }
-        if (p >= 1.0) {
-            val last = points.last()
-            return ReplaySample(
-                latitude = last.point.latitude,
-                longitude = last.point.longitude,
-                speedKmH = last.effectiveSpeedKmH,
-                altitudeMeters = last.point.altitudeMeters,
-                distanceMeters = last.cumulativeDistanceMeters,
-                elapsedSeconds = last.elapsedSeconds,
-                nearestIndex = last.index
-            )
-        }
-
-        val totalSec = points.last().elapsedSeconds.toDouble()
-        if (totalSec > 0.0) {
-            val targetSec = p * totalSec
-            for (i in 1 until points.size) {
-                val a = points[i - 1]
-                val b = points[i]
-                if (targetSec <= b.elapsedSeconds.toDouble()) {
-                    val segDur = (b.elapsedSeconds - a.elapsedSeconds).toDouble()
-                    val t = if (segDur > 0.0) ((targetSec - a.elapsedSeconds) / segDur).coerceIn(0.0, 1.0) else 0.0
-                    return interpolateSample(a, b, t)
-                }
-            }
-        }
-
         val floatIdx = p * (points.size - 1)
-        val lo = floatIdx.toInt().coerceIn(0, points.lastIndex)
+        val lo = floatIdx.toInt().coerceIn(0, (points.lastIndex - 1).coerceAtLeast(0))
         val hi = (lo + 1).coerceAtMost(points.lastIndex)
-        return interpolateSample(points[lo], points[hi], floatIdx - lo)
+        return interpolateSample(points[lo], points[hi], floatIdx - lo, lo, 0L, null)
     }
 
     private fun interpolateSample(
         a: EnrichedTrackPoint,
         b: EnrichedTrackPoint,
-        t: Double
+        t: Double,
+        segmentIndex: Int,
+        elapsedMillis: Long,
+        lastValidBearing: Double?
     ): ReplaySample {
+        val speed = a.effectiveSpeedKmH + (b.effectiveSpeedKmH - a.effectiveSpeedKmH) * t
+        val segDist = TripStatsCalculator.haversineDistanceMeters(
+            a.point.latitude, a.point.longitude,
+            b.point.latitude, b.point.longitude
+        )
+        // Freeze bearing when stationary / very slow (< 1.5 km/h) or tiny GPS jitter
+        val bearing = if (speed >= 1.5 && segDist >= 1.5) {
+            computeBearingDegrees(
+                a.point.latitude, a.point.longitude,
+                b.point.latitude, b.point.longitude
+            )
+        } else {
+            lastValidBearing
+        }
         return ReplaySample(
             latitude = a.point.latitude + (b.point.latitude - a.point.latitude) * t,
             longitude = a.point.longitude + (b.point.longitude - a.point.longitude) * t,
-            speedKmH = a.effectiveSpeedKmH + (b.effectiveSpeedKmH - a.effectiveSpeedKmH) * t,
+            speedKmH = speed,
             altitudeMeters = a.point.altitudeMeters + (b.point.altitudeMeters - a.point.altitudeMeters) * t,
             distanceMeters = a.cumulativeDistanceMeters + (b.cumulativeDistanceMeters - a.cumulativeDistanceMeters) * t,
-            elapsedSeconds = (a.elapsedSeconds + (b.elapsedSeconds - a.elapsedSeconds) * t).toLong(),
-            nearestIndex = if (t < 0.5) a.index else b.index
+            elapsedSeconds = (elapsedMillis / 1000L).coerceAtLeast(0L),
+            nearestIndex = if (t < 0.5) a.index else b.index,
+            elapsedMillis = elapsedMillis,
+            segmentIndex = segmentIndex,
+            bearingDegrees = bearing
         )
     }
 

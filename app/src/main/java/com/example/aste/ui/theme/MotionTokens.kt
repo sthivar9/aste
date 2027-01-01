@@ -1,58 +1,29 @@
 package com.example.aste.ui.theme
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-
-/**
- * Shared GPU-friendly motion tokens (durations, easing curves, spring specs, and
- * tactile press feedback) for consistent 60/120fps animations across the app.
- */
-object MotionTokens {
-    // Durations (ms)
-    const val DurationQuick = 140
-    const val DurationExit = 150
-    const val DurationDialogEnter = 180
-    const val DurationDialogExit = 140
-    const val DurationHudEnter = 220
-    const val DurationScreenEnter = 320
-    const val DurationScreenExit = 240
-    const val DurationStaggerItem = 260
-    const val DurationCountUp = 450
-    const val DurationPulseHalfCycle = 750
-
-    // Easing curves
-    val StandardEasing = FastOutSlowInEasing
-    val EaseOutCubic = CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
-
-    // Spring specs (zero-bounce snappy & smooth)
-    fun <T> snappySpring() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMedium
-    )
-
-    fun <T> smoothSpring() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMediumLow
-    )
-}
+import kotlinx.coroutines.delay
 
 /**
  * Zero-recomposition tactile press feedback scaling down to [pressedScale] exclusively
- * inside [graphicsLayer] during the draw phase.
+ * inside [graphicsLayer] during the draw phase using Material 3 Expressive's `fastSpatialSpec()`.
  *
  * Pass the same [interactionSource] to your `.clickable(interactionSource = ...)` modifier
  * so ripple indication and scale animation stay perfectly synchronized.
@@ -64,7 +35,7 @@ fun Modifier.pressScale(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
-        animationSpec = MotionTokens.snappySpring(),
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "pressScale"
     )
     graphicsLayer {
@@ -75,32 +46,60 @@ fun Modifier.pressScale(
 }
 
 /**
- * Staggered fade + subtle upward slide reveal reading animation state strictly inside
- * [graphicsLayer] so children are never recomposed per frame.
+ * Returns a [Shape] whose corner radius subtly morphs on press using
+ * Material 3 Expressive's `fastSpatialSpec()`.
+ */
+@Composable
+fun rememberPressMorphShape(
+    interactionSource: MutableInteractionSource,
+    restCornerRadius: Dp,
+    pressedCornerRadius: Dp
+): Shape {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val cornerRadius by animateDpAsState(
+        targetValue = if (isPressed) pressedCornerRadius else restCornerRadius,
+        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "pressMorphCorner"
+    )
+    return RoundedCornerShape(cornerRadius.coerceAtLeast(0.dp))
+}
+
+/**
+ * Staggered fade + subtle upward slide reveal driven by `MaterialTheme.motionScheme`:
+ * `defaultSpatialSpec()` for position and `defaultEffectsSpec()` for opacity (zero bounce),
+ * read strictly inside [graphicsLayer] so children are never recomposed per frame.
  */
 @Composable
 fun StaggeredSlideReveal(
     visible: Boolean,
     delayMillis: Int,
-    durationMillis: Int = MotionTokens.DurationStaggerItem,
     offsetDp: Float = 16f,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val progressState = animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = durationMillis,
-            delayMillis = delayMillis,
-            easing = MotionTokens.EaseOutCubic
-        ),
-        label = "staggerReveal_$delayMillis"
+    var revealed by remember { mutableStateOf(visible && delayMillis <= 0) }
+    LaunchedEffect(visible, delayMillis) {
+        if (visible) {
+            if (delayMillis > 0) delay(delayMillis.toLong())
+            revealed = true
+        } else {
+            revealed = false
+        }
+    }
+    val offsetState = animateFloatAsState(
+        targetValue = if (revealed) 0f else offsetDp,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "staggerOffset_$delayMillis"
+    )
+    val alphaState = animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "staggerAlpha_$delayMillis"
     )
     Box(
         modifier = modifier.graphicsLayer {
-            val p = progressState.value
-            alpha = p
-            translationY = (1f - p) * offsetDp.dp.toPx()
+            alpha = alphaState.value.coerceIn(0f, 1f)
+            translationY = offsetState.value.dp.toPx()
         }
     ) {
         content()
