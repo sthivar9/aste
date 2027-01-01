@@ -40,7 +40,7 @@ internal class LocationFixProcessor(
     ): FixValidationResult {
         val newElapsedNanos = location.elapsedRealtimeNanos.takeIf { it > 0L }
         val newTimeMillis = location.time.takeIf { it > 0L }
-
+        val speedMps = extractReliableSpeedMps(location)
         val (rawAlt, verticalAccuracy) = extractPreferredAltitude(location)
 
         val filteredAlt = synchronized(lock) {
@@ -66,13 +66,15 @@ internal class LocationFixProcessor(
             altitudeFilter.process(
                 rawAltitudeMeters = rawAlt,
                 verticalAccuracyMeters = verticalAccuracy,
-                timestampMillis = newTimeMillis ?: (newElapsedNanos?.div(1_000_000L)),
+                // Prefer monotonic elapsed clock so network time syncs never break deltaSeconds
+                timestampMillis = (newElapsedNanos?.div(1_000_000L)) ?: newTimeMillis,
                 transportMode = transportMode,
-                baroRelativeDeltaMeters = baroRelativeDeltaMeters
+                baroRelativeDeltaMeters = baroRelativeDeltaMeters,
+                horizontalSpeedMps = speedMps
             )
         }
 
-        val speedKmH = if (location.hasSpeed() && location.speed > 0f) location.speed * 3.6 else 0.0
+        val speedKmH = if (speedMps != null && speedMps > 0.0) speedMps * 3.6 else 0.0
         val accuracy = if (location.hasAccuracy()) location.accuracy else null
         val isAccurate = accuracy == null || accuracy <= TripStatsCalculator.MAX_ACCURACY_METERS
 
@@ -84,6 +86,23 @@ internal class LocationFixProcessor(
             accuracyMeters = accuracy,
             isAccurateForRecording = isAccurate
         )
+    }
+
+    /**
+     * Extracts hardware Doppler speed (m/s), guarding against non-finite values and
+     * severely degraded speed accuracy on API 26+.
+     */
+    private fun extractReliableSpeedMps(location: Location): Double? {
+        if (!location.hasSpeed()) return null
+        val speed = location.speed.toDouble()
+        if (!speed.isFinite() || speed < 0.0) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && location.hasSpeedAccuracy()) {
+            val speedAcc = location.speedAccuracyMetersPerSecond
+            if (speedAcc.isFinite() && speedAcc > MAX_SPEED_ACCURACY_MPS) {
+                return null
+            }
+        }
+        return speed
     }
 
     /**
@@ -131,5 +150,9 @@ internal class LocationFixProcessor(
 
     fun lastAcceptedLocationAndAltitude(): Pair<Location?, Double?> = synchronized(lock) {
         lastAcceptedLocation to altitudeFilter.currentFilteredAltitude()
+    }
+
+    companion object {
+        private const val MAX_SPEED_ACCURACY_MPS = 5.0f
     }
 }

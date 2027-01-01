@@ -66,10 +66,10 @@ fun calculateElevationGain(
  *
  * Pipeline stages:
  * 1. Validity & accuracy gate (rejects null/non-finite/0.0 sentinel and vertical accuracy > 20m).
- * 2. Vertical speed outlier rejection (> 3.5 m/s for Walk/Bike, > 8.0 m/s for Car).
+ * 2. Vertical cliff rejection (only rejects jumps > 6m that also exceed speed-scaled vertical rate).
  * 3. Sliding median filter (window of 5) to suppress sudden spikes/drops.
  * 4. Optional barometer delta fusion when `Sensor.TYPE_PRESSURE` data is supplied.
- * 5. Exponential Moving Average (EMA) smoothing (`alpha = 0.25`).
+ * 5. Accuracy-weighted Exponential Moving Average (EMA) smoothing.
  */
 class AltitudeFilter(
     private val windowSize: Int = DEFAULT_WINDOW_SIZE,
@@ -91,7 +91,8 @@ class AltitudeFilter(
             verticalAccuracyMeters = verticalAccuracyMeters,
             timestampMillis = null,
             transportMode = "Walk",
-            baroRelativeDeltaMeters = null
+            baroRelativeDeltaMeters = null,
+            horizontalSpeedMps = null
         )
 
     /**
@@ -103,7 +104,8 @@ class AltitudeFilter(
         verticalAccuracyMeters: Float?,
         timestampMillis: Long? = null,
         transportMode: String = "Walk",
-        baroRelativeDeltaMeters: Double? = null
+        baroRelativeDeltaMeters: Double? = null,
+        horizontalSpeedMps: Double? = null
     ): Double? {
         if (!isReliableAltitude(rawAltitudeMeters, verticalAccuracyMeters, maxVerticalAccuracyMeters)) {
             return smoothedValue
@@ -111,19 +113,22 @@ class AltitudeFilter(
 
         val alt = rawAltitudeMeters!!
 
-        // Vertical speed outlier rejection (e.g., discards sudden 20m satellite-switch cliffs).
+        // Vertical cliff rejection: allow normal 1 Hz GPS jitter (<= 6m) to flow into the median
+        // filter instead of holding flat lines; only reject genuine satellite-switch cliffs.
         val prevAlt = lastAcceptedRawAltitude
         val prevTime = lastAcceptedTimestampMillis
         if (prevAlt != null && prevTime != null && timestampMillis != null && timestampMillis > prevTime) {
-            val deltaSeconds = (timestampMillis - prevTime) / 1000.0
-            val verticalSpeedMps = abs(alt - prevAlt) / deltaSeconds
-            val maxSpeedMps = maxVerticalSpeedMps(transportMode)
-            if (verticalSpeedMps > maxSpeedMps) {
+            val deltaAlt = abs(alt - prevAlt)
+            val deltaSeconds = ((timestampMillis - prevTime) / 1000.0).coerceAtLeast(1.0)
+            val verticalSpeedMps = deltaAlt / deltaSeconds
+            val maxSpeedMps = maxVerticalSpeedMps(transportMode, horizontalSpeedMps)
+
+            if (deltaAlt > MIN_CLIFF_JUMP_METERS && verticalSpeedMps > maxSpeedMps) {
                 consecutiveVerticalOutliers++
                 if (consecutiveVerticalOutliers < REANCHOR_OUTLIER_COUNT) {
                     return smoothedValue
                 }
-                // Persistent shift across multiple consecutive fixes — re-anchor cleanly.
+                // Persistent shift across multiple consecutive fixes — re-anchor smoothly.
                 window.clear()
                 consecutiveVerticalOutliers = 0
             } else {
@@ -150,9 +155,10 @@ class AltitudeFilter(
             median
         }
 
+        val effectiveAlpha = computeEffectiveAlpha(emaAlpha, verticalAccuracyMeters, maxVerticalAccuracyMeters)
         val filtered = when {
-            emaAlpha == null || previousSmoothed == null -> fusedTarget
-            else -> emaAlpha * fusedTarget + (1.0 - emaAlpha) * previousSmoothed
+            effectiveAlpha == null || previousSmoothed == null -> fusedTarget
+            else -> effectiveAlpha * fusedTarget + (1.0 - effectiveAlpha) * previousSmoothed
         }
         smoothedValue = filtered
         return filtered
@@ -176,12 +182,42 @@ class AltitudeFilter(
         const val MIN_FILTERED_ELEVATION_GAIN_METERS = 3.0
         const val MAX_VERTICAL_SPEED_WALK_BIKE_MPS = 3.5
         const val MAX_VERTICAL_SPEED_CAR_MPS = 8.0
+        private const val MIN_CLIFF_JUMP_METERS = 6.0
+        private const val MIN_ACCURACY_WEIGHTED_ALPHA = 0.08
         private const val BARO_WEIGHT = 0.70
         private const val REANCHOR_OUTLIER_COUNT = 3
 
-        fun maxVerticalSpeedMps(transportMode: String): Double = when (transportMode) {
-            "Car" -> MAX_VERTICAL_SPEED_CAR_MPS
-            else -> MAX_VERTICAL_SPEED_WALK_BIKE_MPS
+        fun maxVerticalSpeedMps(
+            transportMode: String,
+            horizontalSpeedMps: Double? = null
+        ): Double {
+            val base = when (transportMode) {
+                "Car" -> MAX_VERTICAL_SPEED_CAR_MPS
+                else -> MAX_VERTICAL_SPEED_WALK_BIKE_MPS
+            }
+            val dynamicFromSpeed = if (horizontalSpeedMps != null && horizontalSpeedMps.isFinite() && horizontalSpeedMps > 0.0) {
+                horizontalSpeedMps * 0.25 // Supports up to a 25% grade at any riding/driving speed
+            } else {
+                0.0
+            }
+            return maxOf(base, dynamicFromSpeed)
+        }
+
+        /**
+         * Scales EMA alpha down for poor vertical accuracy (e.g. 18m -> ~0.09) so noisy fixes
+         * don't jerk the curve, while keeping crisp fixes (<= 5m) at full base alpha.
+         */
+        private fun computeEffectiveAlpha(
+            baseAlpha: Double?,
+            verticalAccuracyMeters: Float?,
+            maxAccuracy: Float
+        ): Double? {
+            if (baseAlpha == null) return null
+            if (verticalAccuracyMeters == null || !verticalAccuracyMeters.isFinite() || verticalAccuracyMeters <= 5f) {
+                return baseAlpha
+            }
+            val qualityRatio = ((maxAccuracy - verticalAccuracyMeters) / (maxAccuracy - 5f)).coerceIn(0f, 1f)
+            return MIN_ACCURACY_WEIGHTED_ALPHA + (baseAlpha - MIN_ACCURACY_WEIGHTED_ALPHA) * qualityRatio
         }
 
         /**

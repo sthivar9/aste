@@ -149,6 +149,9 @@ object LocationRepository {
                         TAG,
                         "Recovered incomplete session ${pending.sessionId} with ${points.size} points (${stats.durationSeconds}s, paused=${pending.pausedDurationMillis / 1000L}s)"
                     )
+                    scope.launch(Dispatchers.IO) {
+                        enrichSessionWithDemElevation(pending.sessionId)
+                    }
                 } else {
                     dao.deleteSession(pending.sessionId)
                     dao.deleteTrackPointsForSession(pending.sessionId)
@@ -440,7 +443,7 @@ object LocationRepository {
                     onSaved?.let { cb -> mainHandler.post { cb(snapshot.sessionId) } }
 
                     // Non-blocking background DEM correction using Open-Meteo Copernicus 90m elevation API.
-                    launch(Dispatchers.IO) {
+                    scope.launch(Dispatchers.IO) {
                         enrichSessionWithDemElevation(snapshot.sessionId)
                     }
                 } catch (e: Exception) {
@@ -472,11 +475,21 @@ object LocationRepository {
         val dao = db()?.rideSessionDao() ?: return
         runCatching {
             val points = dao.getTrackPointsForSession(sessionId)
-            if (points.size < 2) return
-            val enrichedPoints = OpenMeteoElevationClient.enrichTrackPoints(points) ?: return
+            if (points.size < 2) {
+                Log.d(TAG, "DEM elevation skipped for session $sessionId: insufficient points (${points.size})")
+                return
+            }
+            val enrichedPoints = OpenMeteoElevationClient.enrichTrackPoints(points)
+            if (enrichedPoints == null) {
+                Log.w(TAG, "DEM elevation unavailable/failed for session $sessionId — keeping filtered GPS altitudes")
+                return
+            }
 
             val elevations = enrichedPoints.map { it.altitudeMeters }.filter { it.isFinite() }
-            if (elevations.isEmpty()) return
+            if (elevations.isEmpty()) {
+                Log.w(TAG, "DEM elevation returned no finite values for session $sessionId")
+                return
+            }
 
             val minElev = elevations.minOrNull() ?: 0.0
             val maxElev = elevations.maxOrNull() ?: 0.0
@@ -496,7 +509,7 @@ object LocationRepository {
                     .format(minElev, maxElev, elevGain)
             )
         }.onFailure { error ->
-            Log.w(TAG, "DEM elevation enrichment skipped for session $sessionId: ${error.message}")
+            Log.w(TAG, "DEM elevation enrichment failed for session $sessionId: ${error.message}")
         }
     }
 
