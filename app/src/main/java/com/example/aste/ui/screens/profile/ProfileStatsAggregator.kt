@@ -57,7 +57,7 @@ internal object ProfileStatsAggregator {
 
         return ProfileDashboardData(
             filteredSessions = filteredSessions,
-            weeklyBars = ProfileStatsCalculator.computeWeeklyBars(scopedAllTimeSessions),
+            weeklyBars = ProfileStatsCalculator.computeTrendBars(scopedAllTimeSessions, timeFilter),
             records = ProfileStatsCalculator.computePersonalRecords(filteredSessions),
             modeBreakdown = ProfileStatsCalculator.computeModeBreakdown(timeFilteredAllModes),
             allTimeDistanceMeters = allTimeDistM,

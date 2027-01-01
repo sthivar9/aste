@@ -29,11 +29,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.ui.screens.profile.components.EditNameDialog
 import com.example.aste.ui.screens.profile.components.LocalProfileColors
@@ -47,6 +51,7 @@ import com.example.aste.ui.screens.profile.components.ProfilePersonalStatsGrid
 import com.example.aste.ui.screens.profile.components.ProfileStaggeredSection
 import com.example.aste.ui.screens.profile.components.ProfileTopBar
 import com.example.aste.ui.screens.profile.components.profileColorsFor
+import com.example.aste.ui.theme.AsteTheme
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.viewmodel.LocationViewModel
 import com.example.aste.utils.ProfileActivityScope
@@ -65,15 +70,46 @@ fun ProfileScreen(
     val sessions by viewModel.sessions.collectAsStateWithLifecycle()
     val achievements by viewModel.achievements.collectAsStateWithLifecycle()
     val profileName by viewModel.profileName.collectAsStateWithLifecycle()
+
+    ProfileScreenContent(
+        modifier = modifier,
+        sessions = sessions,
+        achievements = achievements,
+        profileName = profileName,
+        onUpdateProfileName = viewModel::updateProfileName,
+        onTripSelected = onTripSelected,
+        onTripOriginChanged = onTripOriginChanged,
+        onStartTripClick = onStartTripClick,
+        onOpenSettings = onOpenSettings,
+        isLightTheme = isLightTheme
+    )
+}
+
+@Composable
+fun ProfileScreenContent(
+    sessions: List<RideSessionEntity>,
+    achievements: List<AchievementEntity>,
+    profileName: String,
+    modifier: Modifier = Modifier,
+    onUpdateProfileName: (String) -> Unit = {},
+    onTripSelected: (RideSessionEntity) -> Unit = {},
+    onTripOriginChanged: (Offset) -> Unit = {},
+    onStartTripClick: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    isLightTheme: Boolean = false
+) {
     val colors = remember(isLightTheme) { profileColorsFor(isLightTheme) }
 
     var timeFilterName by rememberSaveable { mutableStateOf(ProfileTimeFilter.ALL.name) }
     var scopeName by rememberSaveable { mutableStateOf(ProfileActivityScope.ALL.name) }
-    var showEditNameDialog by remember { mutableStateOf(false) }
+    var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
 
-    // Startup animation flag — plays once each time Profile enters composition
-    var hasEntered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { hasEntered = true }
+    // Startup animation flag — plays once per entry and survives configuration changes
+    val isPreview = LocalInspectionMode.current
+    var hasEntered by rememberSaveable { mutableStateOf(isPreview) }
+    LaunchedEffect(Unit) {
+        if (!hasEntered) hasEntered = true
+    }
 
     val countUpFraction by animateFloatAsState(
         targetValue = if (hasEntered) 1f else 0f,
@@ -109,8 +145,7 @@ fun ProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .navigationBarsPadding(),
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     // 1. Athlete Header
@@ -132,10 +167,13 @@ fun ProfileScreen(
                     }
 
                     if (sessions.isEmpty()) {
-                        ProfileEmptyState(
-                            onStartTripClick = onStartTripClick,
+                        ProfileStaggeredSection(
+                            visible = hasEntered,
+                            delayMillis = 60,
                             modifier = Modifier.padding(horizontal = 20.dp)
-                        )
+                        ) {
+                            ProfileEmptyState(onStartTripClick = onStartTripClick)
+                        }
                     } else {
                         // 2. Time & Mode Filter Bar
                         ProfileStaggeredSection(
@@ -219,8 +257,12 @@ fun ProfileScreen(
                         }
                     }
 
-                    // Generous clearance above the floating bottom navigation bar
-                    Spacer(modifier = Modifier.height(112.dp))
+                    // Generous clearance above the floating bottom navigation bar + system gesture bar
+                    Spacer(
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .height(112.dp)
+                    )
                 }
             }
         }
@@ -230,7 +272,10 @@ fun ProfileScreen(
                 currentName = profileName,
                 onDismiss = { showEditNameDialog = false },
                 onSave = { newName ->
-                    viewModel.updateProfileName(newName)
+                    val trimmed = newName.trim()
+                    if (trimmed.isNotEmpty()) {
+                        onUpdateProfileName(trimmed)
+                    }
                     showEditNameDialog = false
                 }
             )
@@ -265,13 +310,15 @@ private fun ProfileEmptyState(
             fontFamily = PlusJakartaSansFontFamily,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            color = ProfilePalette.TextPrimary
+            color = ProfilePalette.TextPrimary,
+            textAlign = TextAlign.Center
         )
         Text(
             text = "Record your first walk, ride, or drive to unlock stats, charts, and badges.",
             fontFamily = PlusJakartaSansFontFamily,
             fontSize = 13.sp,
-            color = ProfilePalette.TextSecondary
+            color = ProfilePalette.TextSecondary,
+            textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(6.dp))
         Button(
@@ -285,5 +332,87 @@ private fun ProfileEmptyState(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+fun ProfileScreenPreview() {
+    val now = remember { System.currentTimeMillis() }
+    val sampleSessions = remember(now) {
+        listOf(
+            RideSessionEntity(
+                id = 1L,
+                transportMode = "Walk",
+                startTimeMillis = now - 86400000L * 2,
+                endTimeMillis = now - 86400000L * 2 + 1800000L,
+                durationSeconds = 1800L,
+                distanceMeters = 2500.0,
+                avgSpeedKmH = 5.0,
+                maxSpeedKmH = 7.2,
+                minElevationMeters = 10.0,
+                maxElevationMeters = 45.0,
+                elevationGainMeters = 35.0,
+                routeGeoJson = "",
+                title = "Evening Walk"
+            ),
+            RideSessionEntity(
+                id = 2L,
+                transportMode = "Bike",
+                startTimeMillis = now - 86400000L,
+                endTimeMillis = now - 86400000L + 3600000L,
+                durationSeconds = 3600L,
+                distanceMeters = 15000.0,
+                avgSpeedKmH = 15.0,
+                maxSpeedKmH = 24.5,
+                minElevationMeters = 20.0,
+                maxElevationMeters = 120.0,
+                elevationGainMeters = 100.0,
+                routeGeoJson = "",
+                title = "Morning Cycle"
+            ),
+            RideSessionEntity(
+                id = 3L,
+                transportMode = "Car",
+                startTimeMillis = now - 3600000L,
+                endTimeMillis = now,
+                durationSeconds = 3600L,
+                distanceMeters = 45000.0,
+                avgSpeedKmH = 45.0,
+                maxSpeedKmH = 75.0,
+                minElevationMeters = 50.0,
+                maxElevationMeters = 80.0,
+                elevationGainMeters = 30.0,
+                routeGeoJson = "",
+                title = "Highway Drive"
+            )
+        )
+    }
+    val sampleAchievements = remember(now) {
+        listOf(
+            AchievementEntity(
+                id = "first_trip",
+                unlockedAtMillis = now - 86400000L * 2,
+                sessionId = 1L
+            ),
+            AchievementEntity(
+                id = "first_walk",
+                unlockedAtMillis = now - 86400000L * 2,
+                sessionId = 1L
+            ),
+            AchievementEntity(
+                id = "first_bike",
+                unlockedAtMillis = now - 86400000L,
+                sessionId = 2L
+            )
+        )
+    }
+
+    AsteTheme {
+        ProfileScreenContent(
+            sessions = sampleSessions,
+            achievements = sampleAchievements,
+            profileName = "Alex Morgan"
+        )
     }
 }

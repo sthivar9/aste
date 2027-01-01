@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +20,7 @@ import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -46,6 +48,13 @@ internal fun ProfileFilterBar(
     val haptics = LocalHapticFeedback.current
     val isActiveOnly = selectedScope == ProfileActivityScope.ACTIVE
     val filters = ProfileTimeFilter.entries
+    val activeToggleShapes = remember {
+        ToggleButtonShapes(
+            shape = CircleShape,
+            pressedShape = RoundedCornerShape(10.dp),
+            checkedShape = RoundedCornerShape(12.dp)
+        )
+    }
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -118,11 +127,7 @@ internal fun ProfileFilterBar(
                 onToggleActiveScope()
             },
             modifier = Modifier.height(36.dp),
-            shapes = ToggleButtonShapes(
-                shape = RoundedCornerShape(999.dp),
-                pressedShape = RoundedCornerShape(10.dp),
-                checkedShape = RoundedCornerShape(12.dp)
-            ),
+            shapes = activeToggleShapes,
             colors = ToggleButtonDefaults.colors(
                 containerColor = ProfilePalette.Surface,
                 contentColor = ProfilePalette.TextSecondary,

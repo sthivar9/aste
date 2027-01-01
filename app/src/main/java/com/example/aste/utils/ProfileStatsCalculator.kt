@@ -42,6 +42,10 @@ data class ModeSummary(
 object ProfileStatsCalculator {
 
     private const val ONE_DAY_MILLIS = 86_400_000L
+    private val SHORT_MONTH_LABELS = arrayOf(
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    )
 
     fun filterSessions(
         sessions: List<RideSessionEntity>,
@@ -68,31 +72,159 @@ object ProfileStatsCalculator {
         }
     }
 
+    /**
+     * Computes chart buckets matching the active [timeFilter]:
+     * - WEEK:  Last 7 days (S M T W T F S)
+     * - MONTH: Last 30 days (day-of-month labels)
+     * - YEAR:  Last 12 calendar months (Jan..Dec)
+     * - ALL:   Monthly span from earliest trip to today (min 6 months; yearly if > 24 months)
+     */
+    fun computeTrendBars(
+        sessions: List<RideSessionEntity>,
+        timeFilter: ProfileTimeFilter,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<DailyActivity> = when (timeFilter) {
+        ProfileTimeFilter.WEEK -> computeWeeklyBars(sessions, nowMillis)
+        ProfileTimeFilter.MONTH -> computeLast30DaysBars(sessions, nowMillis)
+        ProfileTimeFilter.YEAR -> computeMonthlyBars(sessions, monthCount = 12, nowMillis = nowMillis)
+        ProfileTimeFilter.ALL -> computeAllTimeBars(sessions, nowMillis)
+    }
+
     fun computeWeeklyBars(
         sessions: List<RideSessionEntity>,
         nowMillis: Long = System.currentTimeMillis()
     ): List<DailyActivity> {
         val dayLabels = arrayOf("S", "M", "T", "W", "T", "F", "S")
-        val todayStart = startOfDayMillis(nowMillis)
-        val buckets = DoubleArray(7)
-
+        val distanceByDay = HashMap<Long, Double>()
         for (session in sessions) {
-            val sessionDayStart = startOfDayMillis(session.startTimeMillis)
-            val daysAgo = ((todayStart - sessionDayStart) / ONE_DAY_MILLIS).toInt()
-            if (daysAgo in 0..6) {
-                buckets[6 - daysAgo] += session.distanceMeters
-            }
+            val dayKey = startOfDayMillis(session.startTimeMillis)
+            distanceByDay[dayKey] = (distanceByDay[dayKey] ?: 0.0) + session.distanceMeters
         }
 
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = startOfDayMillis(nowMillis)
+            add(Calendar.DAY_OF_YEAR, -6)
+        }
+
         return (0..6).map { idx ->
-            val daysAgo = 6 - idx
-            cal.timeInMillis = todayStart - daysAgo * ONE_DAY_MILLIS
+            val bucketStart = cal.timeInMillis
             val dow = cal.get(Calendar.DAY_OF_WEEK) - 1 // 0..6 (Sun..Sat)
-            DailyActivity(
+            val activity = DailyActivity(
                 dayLabel = dayLabels[dow],
-                distanceMeters = buckets[idx],
+                distanceMeters = distanceByDay[bucketStart] ?: 0.0,
                 isToday = idx == 6
+            )
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            activity
+        }
+    }
+
+    private fun computeLast30DaysBars(
+        sessions: List<RideSessionEntity>,
+        nowMillis: Long
+    ): List<DailyActivity> {
+        val distanceByDay = HashMap<Long, Double>()
+        for (session in sessions) {
+            val dayKey = startOfDayMillis(session.startTimeMillis)
+            distanceByDay[dayKey] = (distanceByDay[dayKey] ?: 0.0) + session.distanceMeters
+        }
+
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = startOfDayMillis(nowMillis)
+            add(Calendar.DAY_OF_YEAR, -29)
+        }
+
+        return (0..29).map { idx ->
+            val bucketStart = cal.timeInMillis
+            val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
+            val activity = DailyActivity(
+                dayLabel = dayOfMonth.toString(),
+                distanceMeters = distanceByDay[bucketStart] ?: 0.0,
+                isToday = idx == 29
+            )
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+            activity
+        }
+    }
+
+    private fun computeMonthlyBars(
+        sessions: List<RideSessionEntity>,
+        monthCount: Int,
+        nowMillis: Long
+    ): List<DailyActivity> {
+        val safeCount = monthCount.coerceAtLeast(2)
+        val distanceByMonth = HashMap<Int, Double>()
+        val tempCal = Calendar.getInstance()
+        for (session in sessions) {
+            tempCal.timeInMillis = session.startTimeMillis
+            val key = tempCal.get(Calendar.YEAR) * 12 + tempCal.get(Calendar.MONTH)
+            distanceByMonth[key] = (distanceByMonth[key] ?: 0.0) + session.distanceMeters
+        }
+
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.MONTH, -(safeCount - 1))
+        }
+
+        return (0 until safeCount).map { idx ->
+            val year = cal.get(Calendar.YEAR)
+            val month = cal.get(Calendar.MONTH)
+            val key = year * 12 + month
+            val activity = DailyActivity(
+                dayLabel = SHORT_MONTH_LABELS[month],
+                distanceMeters = distanceByMonth[key] ?: 0.0,
+                isToday = idx == safeCount - 1
+            )
+            cal.add(Calendar.MONTH, 1)
+            activity
+        }
+    }
+
+    private fun computeAllTimeBars(
+        sessions: List<RideSessionEntity>,
+        nowMillis: Long
+    ): List<DailyActivity> {
+        if (sessions.isEmpty()) {
+            return computeMonthlyBars(sessions, monthCount = 6, nowMillis = nowMillis)
+        }
+
+        val earliestMillis = sessions.minOf { it.startTimeMillis }.coerceAtMost(nowMillis)
+        val startCal = Calendar.getInstance().apply { timeInMillis = earliestMillis }
+        val endCal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+
+        val monthsSpan = (endCal.get(Calendar.YEAR) - startCal.get(Calendar.YEAR)) * 12 +
+                (endCal.get(Calendar.MONTH) - startCal.get(Calendar.MONTH)) + 1
+
+        // Use monthly buckets up to 24 months (minimum 6 so the chart always has a clean curve)
+        if (monthsSpan <= 24) {
+            return computeMonthlyBars(
+                sessions = sessions,
+                monthCount = monthsSpan.coerceAtLeast(6),
+                nowMillis = nowMillis
+            )
+        }
+
+        // For multi-year histories (> 24 months), group by calendar year
+        val distanceByYear = HashMap<Int, Double>()
+        val tempCal = Calendar.getInstance()
+        for (session in sessions) {
+            tempCal.timeInMillis = session.startTimeMillis
+            val year = tempCal.get(Calendar.YEAR)
+            distanceByYear[year] = (distanceByYear[year] ?: 0.0) + session.distanceMeters
+        }
+
+        val firstYear = startCal.get(Calendar.YEAR)
+        val currentYear = endCal.get(Calendar.YEAR)
+        return (firstYear..currentYear).map { year ->
+            DailyActivity(
+                dayLabel = year.toString(),
+                distanceMeters = distanceByYear[year] ?: 0.0,
+                isToday = year == currentYear
             )
         }
     }
@@ -157,7 +289,7 @@ object ProfileStatsCalculator {
         return sessions
             .filter {
                 it.startTimeMillis >= weekStart &&
-                    (it.transportMode == "Walk" || it.transportMode == "Bike")
+                        (it.transportMode == "Walk" || it.transportMode == "Bike")
             }
             .sumOf { it.distanceMeters } / 1000.0
     }
