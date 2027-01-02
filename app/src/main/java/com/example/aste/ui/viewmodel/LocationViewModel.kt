@@ -16,6 +16,7 @@ import com.example.aste.data.db.AppDatabase
 import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.data.db.entity.VehicleEntity
 import com.example.aste.data.model.GpsPowerMode
 import com.example.aste.data.model.TrackingUiState
 import com.example.aste.data.repository.CompleteTripUseCase
@@ -43,6 +44,15 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class VehicleWithStats(
+    val vehicle: VehicleEntity,
+    val tripCount: Int = 0,
+    val trackedDistanceKm: Double = 0.0,
+    val liveOdometerKm: Double = vehicle.initialOdometerKm,
+    val topSpeedKmH: Double = 0.0,
+    val lastTripTimeMillis: Long? = null
+)
 
 class LocationViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -215,7 +225,9 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     val puckRefreshTrigger: StateFlow<Int> = _puckRefreshTrigger.asStateFlow()
 
     private val db = AppDatabase.getInstance(application)
+    private val rideSessionDao = db.rideSessionDao()
     private val achievementDao = db.achievementDao()
+    private val vehicleDao = db.vehicleDao()
     private val completeTripUseCase = CompleteTripUseCase(
         store = RoomTripCompletionStore(application, db)
     )
@@ -230,6 +242,176 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
             started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
+
+    // --- Phase 2B: Garage State & Live Odometers ---
+
+    val vehicles: StateFlow<List<VehicleEntity>> = vehicleDao.observeAllVehicles()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val vehiclesWithStats: StateFlow<List<VehicleWithStats>> = combine(
+        vehicles,
+        sessions
+    ) { vehicleList, sessionList ->
+        val sessionsByVehicle = sessionList
+            .filter { it.vehicleId != null }
+            .groupBy { it.vehicleId!! }
+
+        vehicleList.map { vehicle ->
+            val linked = sessionsByVehicle[vehicle.id].orEmpty()
+            val trackedKm = linked.sumOf { it.distanceMeters } / 1000.0
+            VehicleWithStats(
+                vehicle = vehicle,
+                tripCount = linked.size,
+                trackedDistanceKm = trackedKm,
+                liveOdometerKm = vehicle.initialOdometerKm + trackedKm,
+                topSpeedKmH = linked.maxOfOrNull { it.maxSpeedKmH } ?: 0.0,
+                lastTripTimeMillis = linked.maxOfOrNull { it.startTimeMillis }
+            )
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    private val _selectedVehicleIds = MutableStateFlow(loadSelectedVehicleIds())
+    // ✅ Correct
+    val selectedVehicleIds: StateFlow<Map<String, Long>> = _selectedVehicleIds.asStateFlow()
+
+    private fun loadSelectedVehicleIds(): Map<String, Long> {
+        val map = mutableMapOf<String, Long>()
+        val bikeId = profilePrefs.getLong(KEY_SELECTED_BIKE_ID, UNSET_VEHICLE_ID)
+        val carId = profilePrefs.getLong(KEY_SELECTED_CAR_ID, UNSET_VEHICLE_ID)
+        if (bikeId != UNSET_VEHICLE_ID) map["Bike"] = bikeId
+        if (carId != UNSET_VEHICLE_ID) map["Car"] = carId
+        return map
+    }
+
+    fun selectVehicleForMode(mode: String, vehicleId: Long) {
+        if (mode != "Bike" && mode != "Car") return
+        val updated = _selectedVehicleIds.value.toMutableMap().apply { put(mode, vehicleId) }
+        _selectedVehicleIds.value = updated
+        val prefKey = if (mode == "Bike") KEY_SELECTED_BIKE_ID else KEY_SELECTED_CAR_ID
+        profilePrefs.edit().putLong(prefKey, vehicleId).apply()
+    }
+
+    fun resolveVehicleForMode(mode: String): VehicleEntity? {
+        if (mode != "Bike" && mode != "Car") return null
+        val modeVehicles = vehicles.value.filter { it.type == mode }
+        if (modeVehicles.isEmpty()) return null
+        val selectedId = _selectedVehicleIds.value[mode]
+        return modeVehicles.firstOrNull { it.id == selectedId }
+            ?: modeVehicles.firstOrNull { it.isDefault }
+            ?: modeVehicles.first()
+    }
+
+    fun addVehicle(
+        name: String,
+        type: String,
+        initialOdometerKm: Double,
+        makeDefault: Boolean = false
+    ) {
+        val cleanName = name.trim().take(36)
+        if (cleanName.isEmpty()) return
+        val safeType = if (type == "Car") "Car" else "Bike"
+        val safeOdo = initialOdometerKm.coerceIn(0.0, 9_999_999.0)
+
+        viewModelScope.launch {
+            val existingForType = vehicleDao.getAllVehicles().filter { it.type == safeType }
+            val shouldBeDefault = makeDefault || existingForType.isEmpty()
+            val insertedId = vehicleDao.insertVehicle(
+                VehicleEntity(
+                    name = cleanName,
+                    type = safeType,
+                    initialOdometerKm = safeOdo,
+                    isDefault = shouldBeDefault
+                )
+            )
+            if (shouldBeDefault) {
+                vehicleDao.setDefaultVehicle(insertedId, safeType)
+                selectVehicleForMode(safeType, insertedId)
+            }
+        }
+    }
+
+    fun updateVehicle(
+        vehicle: VehicleEntity,
+        newName: String,
+        newType: String,
+        newInitialOdometerKm: Double,
+        makeDefault: Boolean = vehicle.isDefault
+    ) {
+        val cleanName = newName.trim().take(36)
+        if (cleanName.isEmpty()) return
+        val safeType = if (newType == "Car") "Car" else "Bike"
+        val safeOdo = newInitialOdometerKm.coerceIn(0.0, 9_999_999.0)
+
+        viewModelScope.launch {
+            vehicleDao.updateVehicle(
+                vehicle.copy(
+                    name = cleanName,
+                    type = safeType,
+                    initialOdometerKm = safeOdo,
+                    isDefault = makeDefault
+                )
+            )
+            if (makeDefault) {
+                vehicleDao.setDefaultVehicle(vehicle.id, safeType)
+                selectVehicleForMode(safeType, vehicle.id)
+            }
+        }
+    }
+
+    fun setDefaultVehicle(vehicleId: Long, type: String) {
+        val safeType = if (type == "Car") "Car" else "Bike"
+        viewModelScope.launch {
+            vehicleDao.setDefaultVehicle(vehicleId, safeType)
+            selectVehicleForMode(safeType, vehicleId)
+        }
+    }
+
+    fun deleteVehicle(vehicleId: Long) {
+        viewModelScope.launch {
+            vehicleDao.deleteVehicleAndDetachTrips(vehicleId)
+            val current = _selectedVehicleIds.value.toMutableMap()
+            var changed = false
+            if (current["Bike"] == vehicleId) {
+                current.remove("Bike")
+                profilePrefs.edit().remove(KEY_SELECTED_BIKE_ID).apply()
+                changed = true
+            }
+            if (current["Car"] == vehicleId) {
+                current.remove("Car")
+                profilePrefs.edit().remove(KEY_SELECTED_CAR_ID).apply()
+                changed = true
+            }
+            if (changed) _selectedVehicleIds.value = current
+        }
+    }
+
+    fun assignVehicleToTrip(sessionId: Long, vehicleId: Long?) {
+        viewModelScope.launch {
+            runCatching { rideSessionDao.updateSessionVehicle(sessionId, vehicleId) }
+                .onFailure { Log.e(TAG, "Failed to assign vehicle $vehicleId to trip $sessionId", it) }
+        }
+    }
+
+    private fun saveActiveRecordingVehicleId(vehicleId: Long?) {
+        if (vehicleId != null) {
+            profilePrefs.edit().putLong(KEY_ACTIVE_RECORDING_VEHICLE_ID, vehicleId).apply()
+        } else {
+            profilePrefs.edit().remove(KEY_ACTIVE_RECORDING_VEHICLE_ID).apply()
+        }
+    }
+
+    private fun getActiveRecordingVehicleId(): Long? {
+        val id = profilePrefs.getLong(KEY_ACTIVE_RECORDING_VEHICLE_ID, UNSET_VEHICLE_ID)
+        return id.takeIf { it != UNSET_VEHICLE_ID }
+    }
 
     /** Emits session IDs whose altitudes/climb have been refined by post-trip Open-Meteo DEM enrichment. */
     val elevationUpdatedSessionId = LocationRepository.elevationUpdatedSessionId
@@ -266,7 +448,7 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         override fun onLocationAvailability(availability: LocationAvailability) {
             LocationRepository.updateGpsAvailability(
                 availability.isLocationAvailable &&
-                    LocationSettingsHelper.isDeviceLocationEnabled(getApplication())
+                        LocationSettingsHelper.isDeviceLocationEnabled(getApplication())
             )
         }
     }
@@ -475,7 +657,15 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         LocationRepository.setPulsingPuckEnabled(enabled)
     }
 
-    fun startRecording(mode: String) {
+    fun startRecording(mode: String, vehicleId: Long? = null) {
+        // Resolve active vehicle for Bike/Car so it is automatically linked when the trip ends.
+        val resolvedVehicleId = if (mode == "Bike" || mode == "Car") {
+            vehicleId ?: resolveVehicleForMode(mode)?.id
+        } else {
+            null
+        }
+        saveActiveRecordingVehicleId(resolvedVehicleId)
+
         // Hand ownership to the foreground service before starting recording updates.
         unregisterForegroundLocationCallback()
         LocationRepository.startRecording(mode)
@@ -497,14 +687,28 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun stopRecordingAndSave(onSaved: (Long) -> Unit = {}) {
+        val vehicleIdToAttach = getActiveRecordingVehicleId()
         LocationRepository.stopRecordingAndSave(
             context = getApplication(),
             onSaved = { savedId ->
                 stopTrackingService()
-                onSaved(savedId)
+                saveActiveRecordingVehicleId(null)
+                if (vehicleIdToAttach != null) {
+                    viewModelScope.launch {
+                        runCatching {
+                            rideSessionDao.updateSessionVehicle(savedId, vehicleIdToAttach)
+                        }.onFailure {
+                            Log.e(TAG, "Failed to attach vehicle $vehicleIdToAttach to session $savedId", it)
+                        }
+                        onSaved(savedId)
+                    }
+                } else {
+                    onSaved(savedId)
+                }
             },
             onFailed = {
                 stopTrackingService()
+                saveActiveRecordingVehicleId(null)
                 if ((_tripSavedState.value as? TripSavedUiState.Loading)?.sessionId == -1L) {
                     _tripSavedState.value = TripSavedUiState.Hidden
                 }
@@ -739,6 +943,10 @@ class LocationViewModel(application: Application) : AndroidViewModel(application
         private const val PROFILE_PREFS_NAME = "profile_prefs"
         private const val KEY_PROFILE_NAME = "display_name"
         private const val KEY_WEEKLY_GOAL_KM = "weekly_goal_km"
+        private const val KEY_SELECTED_BIKE_ID = "selected_bike_vehicle_id"
+        private const val KEY_SELECTED_CAR_ID = "selected_car_vehicle_id"
+        private const val KEY_ACTIVE_RECORDING_VEHICLE_ID = "active_recording_vehicle_id"
+        private const val UNSET_VEHICLE_ID = -1L
         private const val DEFAULT_PROFILE_NAME = "Athlete"
         private const val DEFAULT_WEEKLY_GOAL_KM = 25.0
     }
