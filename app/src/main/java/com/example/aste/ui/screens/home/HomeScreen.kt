@@ -10,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,12 +29,18 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsBike
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,9 +78,9 @@ import com.example.aste.ui.components.rememberFloatingChromePalette
 import com.example.aste.ui.screens.home.components.ActiveRecordingHudCard
 import com.example.aste.ui.screens.home.components.BackgroundLocationRationaleDialog
 import com.example.aste.ui.screens.home.components.FloatingCircleIconButton
-import com.example.aste.ui.screens.home.components.LiveGpsStatusPill
 import com.example.aste.ui.screens.home.components.HomeMapActionStack
 import com.example.aste.ui.screens.home.components.LiquidGlassStatusBadge
+import com.example.aste.ui.screens.home.components.LiveGpsStatusPill
 import com.example.aste.ui.screens.home.components.MapLayersFloatingMenu
 import com.example.aste.ui.screens.home.components.ModeChipSelector
 import com.example.aste.ui.screens.home.components.StopTripConfirmDialog
@@ -102,6 +110,7 @@ import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import java.util.Locale
 
 private const val TAG = "HomeScreen"
 
@@ -121,6 +130,7 @@ fun HomeScreen(
     onTripSaved: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current.density
     val isLandscapeCompact = LocalConfiguration.current.screenHeightDp < 480
     // Collect ONLY map-relevant & low-frequency slices here so 1s timer, speed, distance,
@@ -128,10 +138,14 @@ fun HomeScreen(
     val mapState by viewModel.homeMapState.collectAsStateWithLifecycle()
     val recordingStatus by viewModel.recordingStatusState.collectAsStateWithLifecycle()
     val puckRefreshTrigger by viewModel.puckRefreshTrigger.collectAsStateWithLifecycle()
+    val vehiclesWithStats by viewModel.vehiclesWithStats.collectAsStateWithLifecycle()
+    val selectedVehicleIds by viewModel.selectedVehicleIds.collectAsStateWithLifecycle()
 
     var currentMapStyle by rememberSaveable { mutableStateOf(Style.DARK) }
     var isLayersSheetOpen by remember { mutableStateOf(false) }
     var showStopConfirmDialog by remember { mutableStateOf(false) }
+    var showVehicleMenu by remember { mutableStateOf(false) }
+    var vehicleMenuMode by remember { mutableStateOf<String?>(null) }
     var mapWidthPx by remember { mutableIntStateOf(0) }
     var mapHeightPx by remember { mutableIntStateOf(0) }
 
@@ -187,9 +201,10 @@ fun HomeScreen(
     // Keep latest live route points accessible inside styleLoaded callbacks
     val latestLiveRoutePoints by rememberUpdatedState(mapState.liveRoutePoints)
 
-    // Auto-dismiss Stop confirmation dialog if recording ends externally (e.g., from notification)
+    // Auto-dismiss transient menus/dialogs if recording starts/ends externally
     LaunchedEffect(mapState.isRecordingSession) {
         if (!mapState.isRecordingSession) showStopConfirmDialog = false
+        if (mapState.isRecordingSession) showVehicleMenu = false
     }
 
     val isLightMap = currentMapStyle == Style.LIGHT || currentMapStyle == Style.STANDARD
@@ -200,6 +215,23 @@ fun HomeScreen(
 
     val selectedModeName = HOME_TRANSPORT_MODES.getOrElse(transportModeIndex) { "Walk" }
     val activeModeName = if (recordingStatus.isRecordingSession) recordingStatus.recordingTransportMode else selectedModeName
+
+    val activeVehicle = remember(vehiclesWithStats, selectedVehicleIds, selectedModeName) {
+        if (selectedModeName != "Bike" && selectedModeName != "Car") {
+            null
+        } else {
+            val modeList = vehiclesWithStats.filter { it.vehicle.type == selectedModeName }
+            val chosenId = selectedVehicleIds[selectedModeName]
+            modeList.firstOrNull { it.vehicle.id == chosenId }
+                ?: modeList.firstOrNull { it.vehicle.isDefault }
+                ?: modeList.firstOrNull()
+        }
+    }
+    val vehicleMenuItems = remember(vehiclesWithStats, vehicleMenuMode) {
+        vehicleMenuMode?.let { mode ->
+            vehiclesWithStats.filter { it.vehicle.type == mode }
+        }.orEmpty()
+    }
 
     Box(
         modifier = modifier
@@ -352,13 +384,101 @@ fun HomeScreen(
                         palette = palette,
                         glassModifier = glassModifier
                     )
-                    ModeChipSelector(
-                        selectedIndex = transportModeIndex,
-                        enabled = !recordingStatus.isRecordingSession,
-                        onSelect = onSelectTransportMode,
-                        palette = palette,
-                        glassModifier = glassModifier
-                    )
+
+                    // Existing mode pill upgraded with an on-demand Garage vehicle picker menu
+                    Box {
+                        ModeChipSelector(
+                            selectedIndex = transportModeIndex,
+                            enabled = !recordingStatus.isRecordingSession,
+                            showVehiclePickerIndicator = !recordingStatus.isRecordingSession && activeVehicle != null,
+                            onSelect = { idx ->
+                                val tappedMode = HOME_TRANSPORT_MODES.getOrElse(idx) { "Walk" }
+                                if (idx == transportModeIndex &&
+                                    (tappedMode == "Bike" || tappedMode == "Car")
+                                ) {
+                                    val modeVehicles = vehiclesWithStats.filter { it.vehicle.type == tappedMode }
+                                    if (modeVehicles.isNotEmpty()) {
+                                        vehicleMenuMode = tappedMode
+                                        showVehicleMenu = true
+                                    }
+                                } else {
+                                    showVehicleMenu = false
+                                    onSelectTransportMode(idx)
+                                }
+                            },
+                            palette = palette,
+                            glassModifier = glassModifier
+                        )
+
+                        DropdownMenu(
+                            expanded = showVehicleMenu && vehicleMenuItems.isNotEmpty(),
+                            onDismissRequest = { showVehicleMenu = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = if (isLightMap) {
+                                Color.White.copy(alpha = 0.96f)
+                            } else {
+                                Color(0xFF141820).copy(alpha = 0.96f)
+                            },
+                            border = BorderStroke(1.dp, palette.border)
+                        ) {
+                            vehicleMenuItems.forEach { item ->
+                                val isCar = item.vehicle.type == "Car"
+                                val accent = if (isCar) Color(0xFF22C55E) else Color(0xFF22D3EE)
+                                val isSelected = activeVehicle?.vehicle?.id == item.vehicle.id
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = item.vehicle.name,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = palette.contentPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val defaultTag = if (item.vehicle.isDefault) " · Default" else ""
+                                            Text(
+                                                text = String.format(Locale.US, "%,.0f km%s", item.liveOdometerKm, defaultTag),
+                                                fontSize = 11.sp,
+                                                color = palette.contentPrimary.copy(alpha = 0.65f),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isCar) {
+                                                Icons.Default.DirectionsCar
+                                            } else {
+                                                Icons.AutoMirrored.Filled.DirectionsBike
+                                            },
+                                            contentDescription = item.vehicle.type,
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = accent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectVehicleForMode(item.vehicle.type, item.vehicle.id)
+                                        showVehicleMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FloatingCircleIconButton(
                             icon = Icons.Default.Layers,
@@ -436,10 +556,10 @@ fun HomeScreen(
                     targetState = recordingStatus.isRecordingSession,
                     transitionSpec = {
                         val enter = fadeIn(hudEffectsSpec) +
-                            slideInVertically(hudSpatialSpec) { it / 3 } +
-                            scaleIn(initialScale = 0.96f, animationSpec = hudScaleSpec)
+                                slideInVertically(hudSpatialSpec) { it / 3 } +
+                                scaleIn(initialScale = 0.96f, animationSpec = hudScaleSpec)
                         val exit = fadeOut(hudEffectsSpec) +
-                            slideOutVertically(hudSpatialSpec) { it / 4 }
+                                slideOutVertically(hudSpatialSpec) { it / 4 }
                         (enter togetherWith exit) using SizeTransform(clip = false) { _, _ ->
                             hudSizeSpec
                         }
@@ -455,6 +575,7 @@ fun HomeScreen(
                         if (!isRecording) {
                             StartTrackingPill(
                                 compact = isCompactHeight,
+                                vehicleName = activeVehicle?.vehicle?.name,
                                 palette = palette,
                                 glassModifier = glassModifier,
                                 onClick = {
@@ -554,6 +675,7 @@ private fun HomeTopScrim(
 @Composable
 private fun StartTrackingPill(
     compact: Boolean,
+    vehicleName: String?,
     palette: FloatingChromePalette,
     glassModifier: Modifier,
     onClick: () -> Unit
@@ -565,9 +687,15 @@ private fun StartTrackingPill(
         restCornerRadius = if (compact) 21.dp else 24.dp,
         pressedCornerRadius = 12.dp
     )
+    val labelText = if (compact || vehicleName.isNullOrBlank()) {
+        "Start Tracking"
+    } else {
+        "Start · $vehicleName"
+    }
     Row(
         modifier = Modifier
             .height(if (compact) 42.dp else 48.dp)
+            .widthIn(max = 280.dp)
             .pressScale(interactionSource)
             .clip(startPillShape)
             .then(glassModifier)
@@ -591,10 +719,12 @@ private fun StartTrackingPill(
             modifier = Modifier.size(18.dp)
         )
         Text(
-            text = "Start Tracking",
+            text = labelText,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
-            color = palette.contentPrimary
+            color = palette.contentPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

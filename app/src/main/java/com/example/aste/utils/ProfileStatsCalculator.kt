@@ -12,9 +12,11 @@ enum class ProfileTimeFilter(val label: String) {
 }
 
 enum class ProfileActivityScope(val label: String) {
-    ACTIVE("Active"),   // Walk + Bike
     ALL("All"),         // Walk + Bike + Car
-    DRIVE("Drive")      // Car only
+    BIKE("Bike"),       // Bike only
+    CAR("Car"),         // Car only
+    ACTIVE("Active"),   // Legacy: Walk + Bike
+    DRIVE("Drive")      // Legacy alias for Car
 }
 
 data class DailyActivity(
@@ -64,9 +66,10 @@ object ProfileStatsCalculator {
         return sessions.filter { session ->
             val inTime = session.startTimeMillis >= minTime
             val inScope = when (scope) {
-                ProfileActivityScope.ACTIVE -> session.transportMode == "Walk" || session.transportMode == "Bike"
                 ProfileActivityScope.ALL -> true
-                ProfileActivityScope.DRIVE -> session.transportMode == "Car"
+                ProfileActivityScope.BIKE -> session.transportMode == "Bike"
+                ProfileActivityScope.CAR, ProfileActivityScope.DRIVE -> session.transportMode == "Car"
+                ProfileActivityScope.ACTIVE -> session.transportMode == "Walk" || session.transportMode == "Bike"
             }
             inTime && inScope
         }

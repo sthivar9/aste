@@ -9,16 +9,23 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.aste.data.db.entity.AchievementEntity
 import com.example.aste.data.db.entity.RideSessionEntity
 import com.example.aste.data.db.entity.TrackPointEntity
+import com.example.aste.data.db.entity.VehicleEntity
 
 @Database(
-    entities = [RideSessionEntity::class, TrackPointEntity::class, AchievementEntity::class],
-    version = 4,
+    entities = [
+        RideSessionEntity::class,
+        TrackPointEntity::class,
+        AchievementEntity::class,
+        VehicleEntity::class
+    ],
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun rideSessionDao(): RideSessionDao
     abstract fun achievementDao(): AchievementDao
+    abstract fun vehicleDao(): VehicleDao
 
     companion object {
         @Volatile
@@ -95,6 +102,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vehicles` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `initialOdometerKm` REAL NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE `ride_sessions` ADD COLUMN `vehicleId` INTEGER")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ride_sessions_vehicleId` ON `ride_sessions` (`vehicleId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -102,7 +130,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "aste_ride_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

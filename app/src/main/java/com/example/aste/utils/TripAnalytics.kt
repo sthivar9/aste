@@ -82,6 +82,42 @@ data class AccelerationStats(
         get() = peakAccelerationMs2 > 0.0 || peakDecelerationMs2 > 0.0
 }
 
+data class LaunchRun(
+    val durationSeconds: Double,
+    val startIndex: Int,
+    val endIndex: Int
+)
+
+data class LaunchPerformanceStats(
+    val best0To60: LaunchRun? = null,
+    val best0To100: LaunchRun? = null
+) {
+    val hasData: Boolean
+        get() = best0To60 != null || best0To100 != null
+}
+
+data class TrafficFlowStats(
+    val totalSeconds: Long = 0L,
+    val stoppedSeconds: Long = 0L,
+    val trafficSeconds: Long = 0L,
+    val citySeconds: Long = 0L,
+    val cruisingSeconds: Long = 0L,
+    val stoppedPercent: Int = 0,
+    val trafficPercent: Int = 0,
+    val cityPercent: Int = 0,
+    val cruisingPercent: Int = 0
+) {
+    val hasData: Boolean
+        get() = totalSeconds > 0L
+}
+
+data class SmoothnessStats(
+    val score: Int = 100,
+    val label: String = "Silky Smooth",
+    val hardEventsPer10Km: Double = 0.0,
+    val hasData: Boolean = false
+)
+
 object TripAnalytics {
 
     // Green -> Yellow -> Orange -> Red gradient stops
@@ -821,6 +857,176 @@ object TripAnalytics {
         )
     }
 
+    /**
+     * Auto-detects the fastest clean 0–60 km/h and 0–100 km/h acceleration runs from a near-stop
+     * (`<= 3 km/h`), using linear interpolation at the crossing segment and rejecting GPS gaps/spikes.
+     */
+    fun computeLaunchPerformance(points: List<EnrichedTrackPoint>): LaunchPerformanceStats {
+        if (points.size < 3) return LaunchPerformanceStats()
+
+        var best60: LaunchRun? = null
+        var best100: LaunchRun? = null
+
+        var startIdx: Int? = null
+        var runValid = false
+        var hit60 = false
+        var hit100 = false
+
+        for (i in points.indices) {
+            val curr = points[i]
+            val speed = curr.effectiveSpeedKmH
+
+            if (speed <= LAUNCH_START_MAX_KMH) {
+                startIdx = i
+                runValid = true
+                hit60 = false
+                hit100 = false
+                continue
+            }
+
+            val sIdx = startIdx ?: continue
+            if (!runValid || i == 0) continue
+
+            val prev = points[i - 1]
+            val dtSec = (curr.point.timestampMillis - prev.point.timestampMillis) / 1000.0
+            if (dtSec <= 0.0 || dtSec > MAX_LAUNCH_GAP_SECONDS) {
+                runValid = false
+                continue
+            }
+
+            val dvMs = (speed - prev.effectiveSpeedKmH) / 3.6
+            if (!dvMs.isFinite() || (dvMs / dtSec) > MAX_PLAUSIBLE_ACCEL_MS2) {
+                runValid = false
+                continue
+            }
+
+            val startMs = points[sIdx].point.timestampMillis
+            val spanSpeed = speed - prev.effectiveSpeedKmH
+
+            if (!hit60 && speed >= 60.0 && spanSpeed > 0.0) {
+                val frac = ((60.0 - prev.effectiveSpeedKmH) / spanSpeed).coerceIn(0.0, 1.0)
+                val crossMs = prev.point.timestampMillis + (frac * (curr.point.timestampMillis - prev.point.timestampMillis)).toLong()
+                val elapsedSec = (crossMs - startMs) / 1000.0
+                if (elapsedSec in MIN_0_TO_60_SECONDS..MAX_0_TO_60_SECONDS) {
+                    if (best60 == null || elapsedSec < best60.durationSeconds) {
+                        best60 = LaunchRun(elapsedSec, sIdx, curr.index)
+                    }
+                }
+                hit60 = true
+            }
+
+            if (!hit100 && speed >= 100.0 && spanSpeed > 0.0) {
+                val frac = ((100.0 - prev.effectiveSpeedKmH) / spanSpeed).coerceIn(0.0, 1.0)
+                val crossMs = prev.point.timestampMillis + (frac * (curr.point.timestampMillis - prev.point.timestampMillis)).toLong()
+                val elapsedSec = (crossMs - startMs) / 1000.0
+                if (elapsedSec in MIN_0_TO_100_SECONDS..MAX_0_TO_100_SECONDS) {
+                    if (best100 == null || elapsedSec < best100.durationSeconds) {
+                        best100 = LaunchRun(elapsedSec, sIdx, curr.index)
+                    }
+                }
+                hit100 = true
+            }
+        }
+
+        return LaunchPerformanceStats(
+            best0To60 = best60,
+            best0To100 = best100
+        )
+    }
+
+    /**
+     * Buckets trip duration into Stopped (<2 km/h), Traffic (2–30 km/h), City (30–50 km/h),
+     * and Cruising (>=50 km/h) so riders and drivers can see time lost in traffic vs open road.
+     */
+    fun computeTrafficFlowStats(points: List<EnrichedTrackPoint>): TrafficFlowStats {
+        if (points.size < 2) return TrafficFlowStats()
+
+        var stoppedSec = 0L
+        var trafficSec = 0L
+        var citySec = 0L
+        var cruisingSec = 0L
+
+        for (i in 1 until points.size) {
+            val prev = points[i - 1]
+            val curr = points[i]
+            val deltaSec = (curr.elapsedSeconds - prev.elapsedSeconds).coerceAtLeast(0L)
+            if (deltaSec == 0L) continue
+
+            val avgSpeed = (prev.effectiveSpeedKmH + curr.effectiveSpeedKmH) / 2.0
+            when {
+                avgSpeed < TRAFFIC_STOPPED_MAX_KMH -> stoppedSec += deltaSec
+                avgSpeed < TRAFFIC_CRAWL_MAX_KMH -> trafficSec += deltaSec
+                avgSpeed < TRAFFIC_CITY_MAX_KMH -> citySec += deltaSec
+                else -> cruisingSec += deltaSec
+            }
+        }
+
+        val totalSec = stoppedSec + trafficSec + citySec + cruisingSec
+        if (totalSec <= 0L) return TrafficFlowStats()
+
+        val totalD = totalSec.toDouble()
+        val stoppedPct = (stoppedSec / totalD * 100.0).roundToInt()
+        val trafficPct = (trafficSec / totalD * 100.0).roundToInt()
+        val cityPct = (citySec / totalD * 100.0).roundToInt()
+        val cruisingPct = (100 - stoppedPct - trafficPct - cityPct).coerceAtLeast(0)
+
+        return TrafficFlowStats(
+            totalSeconds = totalSec,
+            stoppedSeconds = stoppedSec,
+            trafficSeconds = trafficSec,
+            citySeconds = citySec,
+            cruisingSeconds = cruisingSec,
+            stoppedPercent = stoppedPct,
+            trafficPercent = trafficPct,
+            cityPercent = cityPct,
+            cruisingPercent = cruisingPct
+        )
+    }
+
+    /**
+     * Scores riding/driving smoothness from 0–100 based on hard braking and hard acceleration
+     * frequency per 10 km (with a 2 km floor to keep short trips fair).
+     */
+    fun computeSmoothnessStats(
+        accelStats: AccelerationStats,
+        distanceMeters: Double,
+        pointCount: Int
+    ): SmoothnessStats {
+        if (pointCount < 5 || distanceMeters < 100.0) {
+            return SmoothnessStats(hasData = false)
+        }
+
+        val effectiveKm = (distanceMeters / 1000.0).coerceAtLeast(2.0)
+        val hardAccelPer10Km = accelStats.hardAccelCount / effectiveKm * 10.0
+        val hardBrakePer10Km = accelStats.hardBrakeCount / effectiveKm * 10.0
+        val totalEventsPer10Km = hardAccelPer10Km + hardBrakePer10Km
+
+        val emergencyBrakePenalty = if (accelStats.peakDecelerationMs2 > 6.0) {
+            ((accelStats.peakDecelerationMs2 - 6.0) * 3.0).coerceAtMost(12.0)
+        } else {
+            0.0
+        }
+
+        val rawScore = 100.0 - (hardBrakePer10Km * 4.5 + hardAccelPer10Km * 3.0 + emergencyBrakePenalty)
+        val score = rawScore.roundToInt().coerceIn(0, 100)
+        val label = when {
+            score >= 90 -> "Silky Smooth"
+            score >= 75 -> "Composed"
+            score >= 55 -> "Spirited"
+            else -> "Aggressive"
+        }
+
+        return SmoothnessStats(
+            score = score,
+            label = label,
+            hardEventsPer10Km = totalEventsPer10Km,
+            hasData = true
+        )
+    }
+
+    fun formatLaunchTime(seconds: Double): String =
+        String.format(Locale.US, "%.1fs", seconds.coerceAtLeast(0.0))
+
     fun formatAccelerationValue(valueMs2: Double): String =
         String.format(Locale.US, "%.2f", valueMs2.coerceAtLeast(0.0))
 
@@ -830,4 +1036,15 @@ object TripAnalytics {
     private const val MEANINGFUL_ACCEL_MS2 = 0.3
     private const val HARD_ACCEL_THRESHOLD_MS2 = 3.0
     private const val HARD_BRAKE_THRESHOLD_MS2 = 3.5
+
+    private const val LAUNCH_START_MAX_KMH = 3.0
+    private const val MAX_LAUNCH_GAP_SECONDS = 5.0
+    private const val MIN_0_TO_60_SECONDS = 1.8
+    private const val MAX_0_TO_60_SECONDS = 30.0
+    private const val MIN_0_TO_100_SECONDS = 3.0
+    private const val MAX_0_TO_100_SECONDS = 45.0
+
+    private const val TRAFFIC_STOPPED_MAX_KMH = 2.0
+    private const val TRAFFIC_CRAWL_MAX_KMH = 30.0
+    private const val TRAFFIC_CITY_MAX_KMH = 50.0
 }

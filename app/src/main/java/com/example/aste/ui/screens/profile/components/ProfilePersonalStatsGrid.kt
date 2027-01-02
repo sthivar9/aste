@@ -15,9 +15,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Terrain
-import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,8 +55,8 @@ private data class ProfileStatCellData(
 )
 
 /**
- * Frameless 2×2 Personal Stats grid with vibrant outlined icons, color-coded uppercase labels,
- * bold tabular values, and inset hairline dividers.
+ * Frameless 2×2 motor-telemetry Personal Records grid with vibrant outlined icons,
+ * color-coded uppercase labels, bold tabular values, and inset hairline dividers.
  */
 @Composable
 internal fun ProfilePersonalStatsGrid(
@@ -68,42 +68,77 @@ internal fun ProfilePersonalStatsGrid(
     onOriginCaptured: (Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val longestDurSec = ((records.longestDuration?.durationSeconds ?: 0L) * countUpFraction).toLong()
-    val animatedAvgSpeed = avgSpeedKmH * countUpFraction
+    val hasSpeedRecord = bestMaxSpeedKmH > 0.0
+    val longestRunSession = records.longestDistance
+    val longestClimbSession = records.biggestClimb
+    val longestDurSession = records.longestDuration
+
     val animatedMaxSpeed = bestMaxSpeedKmH * countUpFraction
-    val biggestClimbM = ((records.biggestClimb?.elevationGainMeters ?: 0.0) * countUpFraction)
+    val animatedAvgSpeed = avgSpeedKmH * countUpFraction
+    val animatedLongestMeters = (longestRunSession?.distanceMeters ?: 0.0) * countUpFraction
+    val animatedBiggestClimbM = (longestClimbSession?.elevationGainMeters ?: 0.0) * countUpFraction
+
+    val topSpeedSubtitle = records.fastestSpeed?.let { session ->
+        val label = session.title?.trim()?.ifEmpty { "Peak Effort" } ?: "Peak Effort"
+        "${session.transportMode} · $label"
+    } ?: "No top speed yet"
+
+    val longestRunValue = if (longestRunSession != null) {
+        if (animatedLongestMeters >= 1000.0) {
+            String.format(Locale.US, "%.1f km", animatedLongestMeters / 1000.0)
+        } else {
+            String.format(Locale.US, "%.0f m", animatedLongestMeters)
+        }
+    } else {
+        "—"
+    }
+    val longestRunSubtitle = longestRunSession?.let { session ->
+        "${session.transportMode} · ${formatTotalDuration(session.durationSeconds)}"
+    } ?: "No distance record"
+
+    val avgSpeedSubtitle = longestDurSession?.let { session ->
+        "Longest ${formatTotalDuration(session.durationSeconds)}"
+    } ?: "Overall Average"
+
+    val biggestClimbSubtitle = longestClimbSession?.let { session ->
+        if (session.maxElevationMeters > 0.0) {
+            String.format(Locale.US, "%s · Peak %.0f m", session.transportMode, session.maxElevationMeters)
+        } else {
+            "${session.transportMode} · Elevation Gain"
+        }
+    } ?: "No climb recorded"
 
     val topLeft = ProfileStatCellData(
-        icon = Icons.Outlined.Timer,
-        label = "DURATION",
-        value = formatTotalDuration(longestDurSec),
-        subtitle = "Longest Trip",
-        accent = ProfilePalette.Cyan,
-        targetSession = records.longestDuration
-    )
-    val topRight = ProfileStatCellData(
-        icon = Icons.Outlined.Speed,
-        label = "AVG SPEED",
-        value = "${TripAnalytics.formatSpeedValue(animatedAvgSpeed)} km/h",
-        subtitle = "Top Speed ${TripAnalytics.formatSpeedValue(bestMaxSpeedKmH)} km/h",
-        accent = ProfilePalette.Green,
-        targetSession = records.fastestSpeed
-    )
-    val bottomLeft = ProfileStatCellData(
         icon = Icons.Outlined.Bolt,
-        label = "MAX SPEED",
-        value = "${TripAnalytics.formatSpeedValue(animatedMaxSpeed)} km/h",
-        subtitle = "Best Effort",
+        label = "TOP SPEED",
+        value = if (hasSpeedRecord) "${TripAnalytics.formatSpeedValue(animatedMaxSpeed)} km/h" else "—",
+        subtitle = topSpeedSubtitle,
         accent = ProfilePalette.Orange,
         targetSession = records.fastestSpeed
     )
+    val topRight = ProfileStatCellData(
+        icon = Icons.Outlined.Route,
+        label = "LONGEST RUN",
+        value = longestRunValue,
+        subtitle = longestRunSubtitle,
+        accent = ProfilePalette.Cyan,
+        targetSession = longestRunSession
+    )
+    val bottomLeft = ProfileStatCellData(
+        icon = Icons.Outlined.Speed,
+        label = "AVG SPEED",
+        value = if (avgSpeedKmH > 0.0) "${TripAnalytics.formatSpeedValue(animatedAvgSpeed)} km/h" else "—",
+        subtitle = avgSpeedSubtitle,
+        accent = ProfilePalette.Green,
+        targetSession = longestDurSession
+    )
     val bottomRight = ProfileStatCellData(
         icon = Icons.Outlined.Terrain,
-        label = "ELEV. GAIN",
-        value = String.format(Locale.US, "%.0f m", biggestClimbM),
-        subtitle = "Biggest Climb",
+        label = "BIGGEST CLIMB",
+        value = if (longestClimbSession != null) String.format(Locale.US, "%.0f m", animatedBiggestClimbM) else "—",
+        subtitle = biggestClimbSubtitle,
         accent = ProfilePalette.Purple,
-        targetSession = records.biggestClimb
+        targetSession = longestClimbSession
     )
 
     Column(modifier = modifier.fillMaxWidth()) {

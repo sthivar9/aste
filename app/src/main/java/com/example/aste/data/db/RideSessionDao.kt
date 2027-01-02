@@ -46,6 +46,9 @@ interface RideSessionDao {
     @Update
     suspend fun updateTrackPoints(points: List<TrackPointEntity>)
 
+    @Query("UPDATE ride_sessions SET vehicleId = :vehicleId WHERE id = :sessionId")
+    suspend fun updateSessionVehicle(sessionId: Long, vehicleId: Long?)
+
     @Query(
         "UPDATE ride_sessions SET minElevationMeters = :minElev, maxElevationMeters = :maxElev, " +
             "elevationGainMeters = :elevGain WHERE id = :sessionId"

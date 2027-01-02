@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsBike
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.aste.data.model.GpsSignalQuality
 import com.example.aste.data.model.classifyGpsQuality
 import com.example.aste.ui.components.FloatingChromePalette
@@ -46,7 +48,6 @@ import com.example.aste.ui.screens.home.HomeAccentAmber
 import com.example.aste.ui.screens.home.HomeAccentGreen
 import com.example.aste.ui.screens.home.HomeAccentRed
 import com.example.aste.ui.viewmodel.LocationViewModel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
@@ -126,7 +127,8 @@ internal fun ModeChipSelector(
     enabled: Boolean,
     onSelect: (Int) -> Unit,
     palette: FloatingChromePalette,
-    glassModifier: Modifier
+    glassModifier: Modifier,
+    showVehiclePickerIndicator: Boolean = false
 ) {
     val haptics = LocalHapticFeedback.current
     val safeIndex = selectedIndex.coerceIn(0, TransportModeItems.lastIndex)
@@ -169,6 +171,7 @@ internal fun ModeChipSelector(
         ) {
             TransportModeItems.forEachIndexed { index, (icon, label) ->
                 val selected = index == safeIndex
+                val showChevron = selected && showVehiclePickerIndicator
                 val tint by animateColorAsState(
                     targetValue = if (selected) palette.contentPrimary else palette.contentSecondary,
                     animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
@@ -185,19 +188,39 @@ internal fun ModeChipSelector(
                             interactionSource = interactionSource,
                             indication = null
                         ) {
-                            if (index != safeIndex) {
+                            if (index != safeIndex || showChevron) {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                             onSelect(index)
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = tint,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    if (showChevron) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = "$label (tap to switch vehicle)",
+                                tint = tint,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = tint.copy(alpha = 0.78f),
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

@@ -12,7 +12,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -110,6 +109,10 @@ import com.example.aste.ui.screens.history.components.shareTripGpx
 import com.example.aste.ui.theme.PlusJakartaSansFontFamily
 import com.example.aste.ui.theme.findActivity
 import com.example.aste.ui.viewmodel.LocationViewModel
+import com.example.aste.ui.screens.history.components.MotorTelemetrySection
+import com.example.aste.utils.LaunchPerformanceStats
+import com.example.aste.utils.SmoothnessStats
+import com.example.aste.utils.TrafficFlowStats
 import com.example.aste.utils.GpxExporter
 import com.example.aste.utils.TripAnalytics
 import com.example.aste.utils.formatCompactDuration
@@ -282,6 +285,30 @@ fun TripAnalyticsScreen(
     val tripPeaks = analyticsData.tripPeaks
     val highlights = analyticsData.highlights
     val stationaryRanges = analyticsData.stationaryRanges
+
+    val isMotorTrip = activeSession.transportMode == "Car" || activeSession.transportMode == "Bike"
+    val launchStats = remember(enrichedPoints, isMotorTrip) {
+        if (isMotorTrip) TripAnalytics.computeLaunchPerformance(enrichedPoints) else LaunchPerformanceStats()
+    }
+    val trafficFlowStats = remember(enrichedPoints, isMotorTrip) {
+        if (isMotorTrip) TripAnalytics.computeTrafficFlowStats(enrichedPoints) else TrafficFlowStats()
+    }
+    val smoothnessStats = remember(
+        enrichedPoints,
+        analyticsData.accelerationStats,
+        activeSession.distanceMeters,
+        isMotorTrip
+    ) {
+        if (isMotorTrip) {
+            TripAnalytics.computeSmoothnessStats(
+                accelStats = analyticsData.accelerationStats,
+                distanceMeters = activeSession.distanceMeters,
+                pointCount = enrichedPoints.size
+            )
+        } else {
+            SmoothnessStats()
+        }
+    }
 
     // Keep Max Speed 100% consistent across both the legend and the stats grid
     val unifiedMaxSpeedKmH = remember(activeSession.maxSpeedKmH, speedRange.actualMaxKmH) {
@@ -791,6 +818,28 @@ fun TripAnalyticsScreen(
                                             onJumpToIndex = { idx ->
                                                 val elapsedMs = enrichedPoints.getOrNull(idx)?.let {
                                                     it.point.timestampMillis - enrichedPoints.first().point.timestampMillis
+                                                }
+                                                replay.jumpToIndex(idx, enrichedPoints.size, elapsedMs)
+                                            }
+                                        )
+                                    }
+                                }
+                                if (isMotorTrip && (launchStats.hasData || trafficFlowStats.hasData || smoothnessStats.hasData)) {
+                                    item(key = "motorTelemetryDivider") {
+                                        HorizontalDivider(color = colors.hairline)
+                                    }
+                                    item(key = "motorTelemetry") {
+                                        MotorTelemetrySection(
+                                            launchStats = launchStats,
+                                            trafficFlowStats = trafficFlowStats,
+                                            smoothnessStats = smoothnessStats,
+                                            animFraction = anim,
+                                            onJumpToIndex = { idx ->
+                                                val firstTs = enrichedPoints.firstOrNull()?.point?.timestampMillis
+                                                val elapsedMs = if (firstTs != null) {
+                                                    enrichedPoints.getOrNull(idx)?.let { it.point.timestampMillis - firstTs }
+                                                } else {
+                                                    null
                                                 }
                                                 replay.jumpToIndex(idx, enrichedPoints.size, elapsedMs)
                                             }

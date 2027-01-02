@@ -35,20 +35,31 @@ import com.example.aste.utils.ProfileTimeFilter
 
 /**
  * Material 3 Expressive connected [ToggleButton] time filter (`Week | Month | All | Year`)
- * paired with a subtle divider and standalone morphing `Active` scope toggle on the right.
+ * paired with a subtle divider and standalone morphing vehicle scope toggle (`All | Bike | Car`).
  */
 @Composable
 internal fun ProfileFilterBar(
     selectedTimeFilter: ProfileTimeFilter,
     selectedScope: ProfileActivityScope,
     onTimeFilterSelected: (ProfileTimeFilter) -> Unit,
-    onToggleActiveScope: () -> Unit,
+    onCycleScope: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
-    val isActiveOnly = selectedScope == ProfileActivityScope.ACTIVE
+    val isScoped = selectedScope == ProfileActivityScope.BIKE ||
+            selectedScope == ProfileActivityScope.CAR
+    val scopeAccentColor = when (selectedScope) {
+        ProfileActivityScope.BIKE -> ProfilePalette.Cyan
+        ProfileActivityScope.CAR -> ProfilePalette.Green
+        else -> ProfilePalette.TextSecondary
+    }
+    val scopeContainerColor = when (selectedScope) {
+        ProfileActivityScope.BIKE -> ProfilePalette.BlueSoft
+        ProfileActivityScope.CAR -> ProfilePalette.Green.copy(alpha = 0.14f)
+        else -> ProfilePalette.Surface
+    }
     val filters = ProfileTimeFilter.entries
-    val activeToggleShapes = remember {
+    val scopeToggleShapes = remember {
         ToggleButtonShapes(
             shape = CircleShape,
             pressedShape = RoundedCornerShape(10.dp),
@@ -119,32 +130,32 @@ internal fun ProfileFilterBar(
                 .background(ProfilePalette.Hairline)
         )
 
-        // Standalone Active toggle with shape morphing on check/press
+        // Standalone Vehicle Scope toggle: All -> Bike -> Car -> All
         ToggleButton(
-            checked = isActiveOnly,
+            checked = isScoped,
             onCheckedChange = {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleActiveScope()
+                onCycleScope()
             },
             modifier = Modifier.height(36.dp),
-            shapes = activeToggleShapes,
+            shapes = scopeToggleShapes,
             colors = ToggleButtonDefaults.colors(
                 containerColor = ProfilePalette.Surface,
                 contentColor = ProfilePalette.TextSecondary,
-                checkedContainerColor = ProfilePalette.BlueSoft,
-                checkedContentColor = ProfilePalette.Cyan
+                checkedContainerColor = scopeContainerColor,
+                checkedContentColor = scopeAccentColor
             ),
             border = BorderStroke(
                 width = 1.dp,
-                color = if (isActiveOnly) ProfilePalette.Cyan.copy(alpha = 0.55f) else ProfilePalette.Border
+                color = if (isScoped) scopeAccentColor.copy(alpha = 0.55f) else ProfilePalette.Border
             ),
             contentPadding = PaddingValues(horizontal = 13.dp, vertical = 0.dp)
         ) {
             Text(
-                text = "Active",
+                text = selectedScope.label,
                 fontFamily = PlusJakartaSansFontFamily,
                 fontSize = 12.sp,
-                fontWeight = if (isActiveOnly) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = if (isScoped) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1
             )
         }
